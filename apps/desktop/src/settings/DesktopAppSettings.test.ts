@@ -25,6 +25,9 @@ const DesktopSettingsPatch = Schema.Struct({
     ),
   ),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
+  mainWindowDisplay: Schema.optionalKey(
+    Schema.Struct({ id: Schema.Int, x: Schema.Int, y: Schema.Int }),
+  ),
   serverExposureMode: Schema.optionalKey(Schema.Literals(["local-only", "network-accessible"])),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
@@ -198,6 +201,7 @@ describe("DesktopSettings", () => {
         yield* writeSettingsPatch({
           mainWindowBounds: { x: 10.5, y: 20, width: 839, height: 620 },
           mainWindowMaximized: true,
+          mainWindowDisplay: { id: 2, x: -1920, y: 0 },
           serverExposureMode: "network-accessible",
         });
 
@@ -216,7 +220,13 @@ describe("DesktopSettings", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
 
-        yield* settings.setMainWindowBounds({ x: -1200, y: 40, width: 1440, height: 960 }, true);
+        const display = { id: 2, x: -1920, y: 0 };
+        yield* settings.setMainWindowBounds(
+          { x: -1200, y: 40, width: 1440, height: 960 },
+          true,
+          display,
+        );
+        assert.deepEqual((yield* settings.load).mainWindowDisplay, display);
         yield* settings.setServerExposureMode("network-accessible");
 
         const persisted = yield* decodeDesktopSettingsPatch(
@@ -225,6 +235,7 @@ describe("DesktopSettings", () => {
         assert.deepEqual(persisted, {
           mainWindowBounds: { x: -1200, y: 40, width: 1440, height: 960 },
           mainWindowMaximized: true,
+          mainWindowDisplay: display,
           serverExposureMode: "network-accessible",
         } satisfies typeof DesktopSettingsPatch.Type);
       }),

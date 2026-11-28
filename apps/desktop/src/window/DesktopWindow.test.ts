@@ -497,6 +497,21 @@ describe("DesktopWindow", () => {
     );
   });
 
+  it("follows a rearranged display and ignores its old coordinates when disconnected", () => {
+    const bounds = { x: 2040, y: 80, width: 1320, height: 880 };
+    const savedDisplay = { id: 2, x: 1920, y: 0 };
+    const primary = { id: 1, x: 1920, y: 0, width: 1920, height: 1080 };
+    const external = { id: 2, x: -1920, y: 0, width: 1920, height: 1080 };
+    assert.deepEqual(
+      DesktopWindow.resolveInitialMainWindowBounds(bounds, [primary, external], savedDisplay),
+      { x: -1800, y: 80, width: 1320, height: 880 },
+    );
+    assert.deepEqual(
+      DesktopWindow.resolveInitialMainWindowBounds(bounds, [primary], savedDisplay),
+      DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE,
+    );
+  });
+
   it.effect(
     "opens and reopens the window without backend readiness when local execution is disabled",
     () =>

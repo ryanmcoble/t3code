@@ -135,7 +135,8 @@ function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
   return shouldUseDarkColors ? "#000000" : "#ffffff";
 }
 
-type DisplayBounds = Pick<Electron.Rectangle, "x" | "y" | "width" | "height">;
+type DisplayBounds = Electron.Rectangle;
+type DisplayPlacement = DisplayBounds & { readonly id?: number };
 
 // Window snapping on scaled displays reports bounds that can overshoot a
 // display edge by one DIP after rounding.
@@ -161,11 +162,11 @@ function overlapArea(left: DisplayBounds, right: DisplayBounds): number {
   return width > 0 && height > 0 ? width * height : 0;
 }
 
-function displayMatching(
+function displayMatching<Display extends DisplayBounds>(
   bounds: DisplayBounds,
-  displays: readonly DisplayBounds[],
-): DisplayBounds | undefined {
-  let match: DisplayBounds | undefined;
+  displays: readonly Display[],
+): Display | undefined {
+  let match: Display | undefined;
   let matchArea = 0;
   for (const display of displays) {
     const area = overlapArea(bounds, display);
@@ -187,7 +188,18 @@ function normalBoundsOnWindowDisplay(
   if (target === undefined || windowFitsWithinDisplay(normalBounds, target)) {
     return normalBounds;
   }
-  const source = displayMatching(normalBounds, displays) ?? target;
+  return fitBoundsOnDisplay(
+    normalBounds,
+    displayMatching(normalBounds, displays) ?? target,
+    target,
+  );
+}
+
+function fitBoundsOnDisplay(
+  normalBounds: DisplayBounds,
+  source: Pick<DisplayBounds, "x" | "y">,
+  target: DisplayBounds,
+): DisplayBounds {
   const width = Math.min(normalBounds.width, target.width);
   const height = Math.min(normalBounds.height, target.height);
   const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -199,9 +211,11 @@ function normalBoundsOnWindowDisplay(
   };
 }
 
-function readDisplayBoundsOrEmpty(): readonly DisplayBounds[] {
+function readDisplayBoundsOrEmpty(): readonly DisplayPlacement[] {
   try {
-    return Electron.screen.getAllDisplays().map((display) => display.bounds);
+    return Electron.screen
+      .getAllDisplays()
+      .map((display) => ({ ...display.bounds, id: display.id }));
   } catch {
     return [];
   }
@@ -221,8 +235,17 @@ function windowBoundsEqual(
 
 export function resolveInitialMainWindowBounds(
   persistedBounds: DesktopAppSettings.DesktopWindowBounds | null,
-  displays: readonly DisplayBounds[],
+  displays: readonly DisplayPlacement[],
+  savedDisplay?: DesktopAppSettings.DesktopWindowDisplay,
 ): DesktopAppSettings.DesktopWindowBounds | typeof DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE {
+  if (persistedBounds !== null && savedDisplay !== undefined) {
+    const target = displays.find((display) => display.id === savedDisplay.id);
+    return target === undefined
+      ? DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE
+      : (DesktopAppSettings.normalizeMainWindowBounds(
+          fitBoundsOnDisplay(persistedBounds, savedDisplay, target),
+        ) ?? DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE);
+  }
   if (
     persistedBounds !== null &&
     displays.some((display) => windowFitsWithinDisplay(persistedBounds, display))
@@ -412,7 +435,9 @@ export const make = Effect.gen(function* () {
       try {
         return {
           _tag: "Success" as const,
-          bounds: Electron.screen.getAllDisplays().map((display) => display.bounds),
+          bounds: Electron.screen
+            .getAllDisplays()
+            .map((display) => ({ ...display.bounds, id: display.id })),
         };
       } catch (cause) {
         return { _tag: "Failure" as const, cause };
@@ -423,9 +448,13 @@ export const make = Effect.gen(function* () {
         ? displayBoundsResult.bounds
         : yield* logWindowWarning("failed to read connected displays; using defaults", {
             cause: displayBoundsResult.cause,
-          }).pipe(Effect.as<readonly Electron.Rectangle[]>([]));
-    const initialBounds = resolveInitialMainWindowBounds(persistedBounds, displayBounds);
-    const restoredPersistedBounds = persistedBounds !== null && initialBounds === persistedBounds;
+          }).pipe(Effect.as<readonly DisplayPlacement[]>([]));
+    const initialBounds = resolveInitialMainWindowBounds(
+      persistedBounds,
+      displayBounds,
+      persistedSettings.mainWindowDisplay,
+    );
+    const restoredPersistedBounds = initialBounds !== DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
     if (persistedBounds !== null && initialBounds === DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE) {
       yield* logWindowWarning("saved main window bounds could not be restored; using defaults");
     }
@@ -487,7 +516,7 @@ export const make = Effect.gen(function* () {
       });
     };
     const fallbackWindowBounds = boundsPersistenceEnabled ? null : readPersistableBounds();
-    const fallbackWindowMaximized = persistedSettings.mainWindowMaximized;
+    const fallbackWindowMaximized = window.isMaximized();
     const persistCurrentBounds = (): Fiber.Fiber<void, never> | undefined => {
       if (!boundsPersistenceEnabled) {
         return pendingBoundsPersistFiber;
@@ -496,8 +525,13 @@ export const make = Effect.gen(function* () {
       if (bounds === null) {
         return pendingBoundsPersistFiber;
       }
+      const display = displayMatching(bounds, readDisplayBoundsOrEmpty());
+      const placement =
+        display?.id === undefined || display.id === -1
+          ? undefined
+          : { id: display.id, x: display.x, y: display.y };
       pendingBoundsPersistFiber = runFork(
-        desktopSettings.setMainWindowBounds(bounds, window.isMaximized()).pipe(
+        desktopSettings.setMainWindowBounds(bounds, window.isMaximized(), placement).pipe(
           Effect.asVoid,
           Effect.catch((error) =>
             logWindowWarning("failed to persist main window bounds", {
@@ -881,7 +915,7 @@ export const make = Effect.gen(function* () {
       if (!window.isDestroyed()) {
         window.webContents.setBackgroundThrottling(true);
       }
-      if (persistedSettings.mainWindowMaximized) {
+      if (restoredPersistedBounds && persistedSettings.mainWindowMaximized) {
         window.maximize();
       }
       void runPromise(Effect.andThen(electronWindow.reveal(window), dismissConnectingSplash));
