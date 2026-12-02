@@ -62,6 +62,12 @@ const withSetup = <A, E, R>(
                 enabled: true,
                 config: { homePath: `${root}/claude` },
               },
+              [ProviderInstanceId.make("antigravity")]: {
+                driver: ProviderDriverKind.make("antigravity"),
+                enabled: true,
+                environment: [{ name: "HOME", value: root, sensitive: false }],
+                config: {},
+              },
               [ProviderInstanceId.make("copilot-test")]: {
                 driver: ProviderDriverKind.make("acpRegistry"),
                 enabled: true,
@@ -295,12 +301,14 @@ it.effect(
           instanceIds: [
             instanceId,
             ProviderInstanceId.make("same-home"),
+            ProviderInstanceId.make("antigravity"),
             ProviderInstanceId.make("copilot-test"),
             ProviderInstanceId.make("copilot-registry-test"),
           ],
           subscribe: true,
         });
         yield* profiles.reconcile(() => Effect.void);
+        assert.isTrue(yield* fs.exists(`${root}/.gemini/config/skills/report/guide.md`));
         assert.isTrue(yield* fs.exists(`${root}/.copilot/skills/report/guide.md`));
         assert.equal(
           (yield* profiles.state).binding!.items.find(
@@ -418,7 +426,7 @@ it.effect(
         yield* profiles.command({
           operation: "apply",
           profileId: published.profiles[0]!.id,
-          instanceIds: [instanceId],
+          instanceIds: [instanceId, ProviderInstanceId.make("antigravity")],
           subscribe: true,
         });
         yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
@@ -442,6 +450,10 @@ it.effect(
         assert.deepEqual(
           (yield* profiles.state).profiles[0]!.connections[0]!.headers.Authorization,
           { kind: "secret", name: "catalog-token" },
+        );
+        assert.deepEqual(
+          yield* runtime.read(ProviderInstanceId.make("antigravity")),
+          yield* runtime.read(instanceId),
         );
         const original = (yield* profiles.state).profiles[0]!;
         yield* profiles.command({

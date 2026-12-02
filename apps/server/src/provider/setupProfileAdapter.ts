@@ -2,6 +2,8 @@ import type { ServerSettings, ProviderInstanceId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type * as Path from "effect/Path";
 
+import { antigravityUserSkillDirectories } from "./Drivers/AntigravitySkills.ts";
+
 export interface NativeSetupLayout {
   readonly driver: string;
   readonly skillDirectory: string | null;
@@ -58,6 +60,21 @@ export function nativeSetupLayout(
             : path.join(home, ".claude.json"),
         ],
         workHooks: { harness: "claude", path: path.join(root, "settings.json") },
+        mcpSupported: true,
+      };
+    }
+    case "antigravity": {
+      const drive = variable("HOMEDRIVE");
+      const directory = variable("HOMEPATH");
+      const windowsHome = drive && directory ? drive + directory : home;
+      const root = path.sep === "\\" ? rootFor("USERPROFILE", windowsHome) : rootFor("HOME", home);
+      return {
+        driver: instance.driver,
+        skillDirectory:
+          root && path.isAbsolute(root)
+            ? antigravityUserSkillDirectories(path, path.join(root, ".gemini"))[0]
+            : null,
+        configFiles: [],
         mcpSupported: true,
       };
     }
