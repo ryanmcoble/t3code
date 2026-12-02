@@ -116,6 +116,7 @@ export interface AcpSessionRuntimeOptions {
   readonly cancelTimeout?: Duration.Input;
   readonly clientCapabilities?: EffectAcpSchema.InitializeRequest["clientCapabilities"];
   readonly clientInfo: {
+    readonly title?: string;
     readonly name: string;
     readonly version: string;
   };
@@ -134,7 +135,7 @@ export interface AcpSessionRuntimeOptions {
   readonly authenticateOnAuthRequired?: boolean;
   readonly onInitialized?: (
     result: EffectAcpSchema.InitializeResponse,
-  ) => Effect.Effect<void, never>;
+  ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
   readonly protocolLogging?: {

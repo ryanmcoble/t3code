@@ -1,3 +1,5 @@
+import packageJson from "../../../package.json" with { type: "json" };
+import { parseSemver, compareSemverVersions } from "@t3tools/shared/semver";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   type AntigravityAuthMethod,
@@ -39,8 +41,16 @@ export interface AntigravityAcpRuntimeInput extends Omit<
 > {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly onAuthorizationUrl?: (url: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+  readonly useTerminalLogin?: boolean;
   readonly clientFileReads?: boolean;
   readonly authMethod?: AntigravityAuthMethod;
+}
+
+export function antigravityVersionIssue(version: string | undefined): string | undefined {
+  const normalized = version?.replace(/^agy_acp_server_/u, "");
+  if (normalized && parseSemver(normalized) && compareSemverVersions(normalized, "1.5.1") >= 0)
+    return undefined;
+  return `Antigravity ${version ?? "(unknown version)"} requires an update. Install version 1.5.1 or newer in Antigravity setup.`;
 }
 
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (
@@ -54,11 +64,22 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
     AcpSessionRuntime.layer({
       ...input,
       authMethodId: input.authMethod ?? "oauth-personal",
-      authenticateEagerly: true,
+      authenticateEagerly: !input.useTerminalLogin,
+      authenticateOnAuthRequired: !input.useTerminalLogin,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
-      // The agent offers non-Gemini models only to allowlisted clients such as Zed.
-      clientInfo: { name: "zed", version: "0.0.0" },
+      clientInfo: { name: "t3-code", title: "T3 Code", version: packageJson.version },
+      onInitialized: (result) => {
+        const issue = antigravityVersionIssue(result.agentInfo?.version);
+        return issue
+          ? Effect.fail(
+              new EffectAcpErrors.AcpTransportError({
+                detail: issue,
+                cause: "antigravity-runtime-version",
+              }),
+            )
+          : (input.onInitialized?.(result) ?? Effect.void);
+      },
       clientCapabilities: {
         // Advertising writes swaps the agent's diff edits for whole-file client_edit_file.
         fs: { readTextFile: input.clientFileReads === true, writeTextFile: false },

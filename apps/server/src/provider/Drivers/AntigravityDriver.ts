@@ -1,6 +1,7 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { AntigravitySettings, ProviderDriverKind, ProviderSetupError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveCommandPath } from "@t3tools/shared/shell";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   NodeRuntimeUnavailableError,
@@ -16,7 +17,6 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
 import type { AcpError } from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -29,6 +29,7 @@ import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
   antigravityAuthConfigIssue,
+  antigravityTerminalEnvironment,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
@@ -39,6 +40,7 @@ import {
 } from "../antigravityAuthSupport.ts";
 import {
   antigravityModelOptions,
+  antigravityVersionIssue,
   antigravityThinkingConfig,
   makeAntigravityAcpRuntime,
   type AntigravityAcpRuntimeInput,
@@ -55,7 +57,6 @@ import { makeAntigravityAdapterV2 } from "../../orchestration-v2/Adapters/Antigr
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeAntigravityProvider } from "../AntigravityProvider.ts";
-import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -77,7 +78,6 @@ export type AntigravityDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
   | Crypto.Crypto
   | FileSystem.FileSystem
-  | HttpClient.HttpClient
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ModelCatalog.ModelCatalog
@@ -104,7 +104,6 @@ export const AntigravityDriver: ProviderDriver<
   }) {
     const crypto = yield* Crypto.Crypto;
     const fileSystem = yield* FileSystem.FileSystem;
-    const httpClient = yield* HttpClient.HttpClient;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const host = yield* ProviderHost.ProviderHost;
@@ -122,13 +121,40 @@ export const AntigravityDriver: ProviderDriver<
       gcpProject: settings.gcpProject,
       gcpLocation: settings.gcpLocation,
     };
-    const authConfigIssue = antigravityAuthConfigIssue(auth);
+    const terminalLogin = settings.useTerminalLogin === true;
+    const authConfigIssue =
+      terminalLogin && auth.authMethod !== "oauth-personal"
+        ? "Select Google account to use your terminal sign-in."
+        : antigravityAuthConfigIssue(auth);
     const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
     const userHome = resolveAntigravityUserHome(
       yield* HostProcess.Platform,
       processEnvironment,
       yield* HostProcess.HomeDirectory,
     );
+    const platform = yield* HostProcess.Platform;
+    const terminalEnv = antigravityTerminalEnvironment(processEnvironment);
+    const resolveTerminal = Effect.gen(function* () {
+      const resolve = (binary: string) =>
+        resolveCommandPath(binary, { env: terminalEnv }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(HostProcess.Platform, platform),
+        );
+      const binary = settings.binaryPath.trim();
+      const command =
+        (yield* resolve(binary || "agy")) ??
+        (!binary && platform !== "win32"
+          ? yield* resolve(path.join(userHome, ".local", "bin", "agy"))
+          : null);
+      if (!command)
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "resolve",
+          detail: "Install the Antigravity CLI on this environment or set Binary path to agy.",
+        });
+      return command;
+    });
     const directories = yield* resolveAntigravityInstanceDirectories(
       host.paths.stateDir,
       instanceId,
@@ -154,10 +180,13 @@ export const AntigravityDriver: ProviderDriver<
         Effect.provideService(FileSystem.FileSystem, fileSystem),
       );
     }
-    const continuationIdentity = defaultProviderContinuationIdentity({
+    const managedIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER,
       instanceId,
     });
+    const continuationIdentity = terminalLogin
+      ? { ...managedIdentity, continuationKey: managedIdentity.continuationKey + ":terminal" }
+      : managedIdentity;
     const stampIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER,
@@ -183,6 +212,15 @@ export const AntigravityDriver: ProviderDriver<
           operation: "configure",
           detail: authConfigIssue,
         });
+      }
+      if (terminalLogin) {
+        const command = yield* resolveTerminal;
+        return yield* makeAntigravityAcpRuntime({
+          ...input,
+          useTerminalLogin: true,
+          childProcessSpawner: spawner,
+          spawn: { command, args: ["acp"], cwd: input.cwd, env: terminalEnv, extendEnv: false },
+        }).pipe(Effect.provideService(Crypto.Crypto, crypto));
       }
       const executable = yield* installation.acquire(settings.binaryPath, processEnvironment).pipe(
         Effect.mapError(
@@ -284,16 +322,17 @@ export const AntigravityDriver: ProviderDriver<
           ),
         );
       let sessionId: string | undefined;
-      yield* Effect.addFinalizer(() =>
-        removeAntigravitySessionFiles({
-          profileDirectory,
-          sessionId,
-          cwd,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        ),
-      );
+      if (!terminalLogin)
+        yield* Effect.addFinalizer(() =>
+          removeAntigravitySessionFiles({
+            profileDirectory,
+            sessionId,
+            cwd,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+        );
       const runtime = yield* makeRuntime({
         cwd,
         mcpServers: [],
@@ -362,17 +401,23 @@ export const AntigravityDriver: ProviderDriver<
           detail: authConfigIssue,
         });
       }
-      const executable = yield* installation.resolve(settings.binaryPath, processEnvironment).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderSetupError({
-              instanceId,
-              operation: "resolve",
-              detail: cause.detail,
-              cause,
-            }),
-        ),
-      );
+      const executable = terminalLogin
+        ? yield* resolveTerminal.pipe(Effect.as({ version: null }))
+        : yield* installation.resolve(settings.binaryPath, processEnvironment).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "resolve",
+                  detail: cause.detail,
+                  cause,
+                }),
+            ),
+          );
+      const issue = executable.version && antigravityVersionIssue(executable.version);
+      if (issue) {
+        return yield* new ProviderSetupError({ instanceId, operation: "resolve", detail: issue });
+      }
       return {
         protocolVersion: 1,
         agentCapabilities: {
@@ -389,26 +434,17 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
-    const usage = yield* makeAntigravityUsageProbe({
-      profileDirectory,
-      authMethod: auth.authMethod,
-    }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      Effect.provideService(Crypto.Crypto, crypto),
-      Effect.provideService(HttpClient.HttpClient, httpClient),
-    );
     const provider = yield* makeAntigravityProvider(settings, {
       stampIdentity: classifyModels,
       probe,
-      probeUsage: usage.probe,
-      clearUsage: usage.clear,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
-      supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed(() => false),
-      ),
+      supportsTextGeneration: terminalLogin
+        ? Effect.succeed(false)
+        : isAntigravityTextGenerationAvailable(profileDirectory).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.orElseSucceed(() => false),
+          ),
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -445,6 +481,7 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
     const textGeneration = yield* makeAntigravityTextGeneration({
+      useTerminalLogin: terminalLogin,
       profileDirectory,
       defaultModel,
       withProcess: authFlow.withProcess,
@@ -492,11 +529,17 @@ export const AntigravityDriver: ProviderDriver<
               driver: DRIVER,
               instanceId,
               detail: isAntigravitySignInRequiredError(cause)
-                ? "Sign in to Antigravity in provider settings before refreshing models."
-                : cause._tag === "ProviderSetupError" &&
-                    (cause.operation === "configure" || cause.operation === "start")
+                ? terminalLogin
+                  ? "Sign in with agy on this environment, then refresh models."
+                  : "Sign in to Antigravity in provider settings before refreshing models."
+                : cause._tag === "AcpTransportError" &&
+                    cause.cause === "antigravity-runtime-version" &&
+                    cause.detail
                   ? cause.detail
-                  : "Could not refresh Antigravity models. The previous model list is unchanged.",
+                  : cause._tag === "ProviderSetupError" &&
+                      (cause.operation === "configure" || cause.operation === "start")
+                    ? cause.detail
+                    : "Could not refresh Antigravity models. The previous model list is unchanged.",
               cause,
             }),
       ),
@@ -529,7 +572,29 @@ export const AntigravityDriver: ProviderDriver<
             ),
       orchestrationAdapter,
       textGeneration,
-      auth: authFlow.controller,
+      auth: terminalLogin
+        ? {
+            ...authFlow.controller,
+            start: () =>
+              Effect.fail(
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "login",
+                  detail:
+                    "Sign in with agy in a terminal on this environment, then refresh models.",
+                }),
+              ),
+            logout: () =>
+              Effect.fail(
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "logout",
+                  detail:
+                    "Disable the provider to disconnect T3. Manage your Google sign-in in agy.",
+                }),
+              ),
+          }
+        : authFlow.controller,
       refreshModels,
     } satisfies ProviderInstance;
   }),

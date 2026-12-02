@@ -52,7 +52,11 @@ function shellQuote(value: string): string {
 }
 
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
-  options: { readonly config?: Partial<AntigravitySettings>; readonly enabled?: boolean } = {},
+  options: {
+    readonly reportedVersion?: string;
+    readonly config?: Partial<AntigravitySettings>;
+    readonly enabled?: boolean;
+  } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -98,7 +102,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       harnessPath,
       source: "managed",
-      version: name,
+      version: "1.5.2",
       managedVersionDirectory: directory,
     } satisfies AntigravityInstallation.AntigravityExecutable;
   });
@@ -179,12 +183,18 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       return handle;
     }),
   );
+  if (options.config?.useTerminalLogin) {
+    const dir = path.join(root, "instance-bin");
+    yield* fs.makeDirectory(dir, { recursive: true });
+    yield* fs.symlink(first.executablePath, path.join(dir, "agy"));
+  }
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
     enabled: options.enabled ?? true,
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
+      { name: "T3_ACP_AGENT_VERSION", value: options.reportedVersion ?? "1.5.2" },
       { name: "PATH", value: instancePath },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
@@ -269,6 +279,37 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect.skipIf(windowsHost)(
+    "opens a session with the terminal profile without login or logout RPCs",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ config: { useTerminalLogin: true } });
+        yield* h.refresh();
+        expect((yield* h.instance.snapshot.getSnapshot).auth.status).toBe("authenticated");
+        expect(h.acquisitions).toHaveLength(0);
+        expect(h.launches[0]).toMatchObject({
+          args: ["acp"],
+          credentialKeys: [],
+          profileDirectory: undefined,
+          forceFileStorage: undefined,
+          harnessPath: undefined,
+        });
+        const logout = yield* h.instance.auth!.logout(Effect.void).pipe(Effect.flip);
+        expect(logout.detail).toContain("agy");
+        const methods = (yield* h.readRequests).map((r) => r.method);
+        expect(methods).toContain("session/new");
+        expect(methods).not.toContain("auth/login");
+        expect(methods).not.toContain("logout");
+      }),
+  );
+  it.effect.skipIf(windowsHost)("refuses an old runtime before login or session creation", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ reportedVersion: "agy_acp_server_1.5.0" });
+      const error = yield* h.refresh().pipe(Effect.flip);
+      expect(error.detail).toContain("1.5.1 or newer");
+      expect((yield* h.readRequests).map((request) => request.method)).toEqual(["initialize"]);
+    }),
+  );
   it.effect.skipIf(windowsHost)(
     "refreshes through the selected executable and personal Google ACP",
     () =>

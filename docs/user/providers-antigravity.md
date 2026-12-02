@@ -16,6 +16,10 @@ Installation continues if you leave settings or reconnect. Setup requires
 permission to operate the environment; update an older server if it does not offer
 Antigravity setup.
 
+### Use your terminal sign-in
+
+Sign in once with `agy` in a terminal on the machine hosting the environment. In the Antigravity provider settings, select **Google account**, enable **Use my terminal sign-in**, and refresh models. T3 launches `agy acp` with the CLI’s normal profile. Set **Binary path** to the CLI executable if T3 cannot find it. Disable the provider to disconnect T3 while keeping the terminal signed in.
+
 ### Sign in from a remote device
 
 Google returns to a `127.0.0.1` address. It can finish directly when your browser is
@@ -51,8 +55,10 @@ account.
 
 ## Runtime installation
 
-Managed installation supports Apple Silicon macOS, Linux x64 or ARM64, and Windows
-x64 or ARM64. Intel Macs can connect to a supported remote environment. Allow
+T3 requires ACP runtime 1.5.1 or newer. The managed installer provides 1.5.2.
+
+Managed installation supports Apple Silicon and Intel macOS, Linux x64 or ARM64, and Windows
+x64 or ARM64. Allow
 several GB of free disk space, especially on Linux.
 
 ### Use a manual installation
@@ -131,9 +137,7 @@ is refused while the runtime is in use.
 
 ## Check access and troubleshoot
 
-Open **Usage > Limits** to see the remaining Gemini and shared Claude/GPT allowances
-for Google sign-ins. Each group has separate five-hour and weekly limits and reset
-times. Limits refresh with provider status and include usage outside T3 Code.
+Use Google's official Antigravity interface to check remaining quota. T3 reads local usage history and receives rate-limit errors through ACP.
 
 A server restart keeps your Google sign-in. The provider shows the saved account
 until a session, a refresh, or a sign-out reports something new.
