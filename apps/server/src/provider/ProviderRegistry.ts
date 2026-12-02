@@ -625,12 +625,16 @@ export const layer = Layer.effect(
         // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
         // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
         yield* syncLiveSourcesAndContinue.pipe(
-          Effect.andThen(getLiveSources),
-          Effect.flatMap((sources) =>
-            Effect.forEach(sources, (source) => refreshOneSource(source), {
-              concurrency: "unbounded",
-              discard: true,
-            }),
+          Effect.andThen(Ref.get(liveSubsRef)),
+          Effect.flatMap((instances) =>
+            Effect.forEach(
+              instances.values(),
+              (instance) =>
+                (instance.invalidateCaches ?? Effect.void).pipe(
+                  Effect.andThen(refreshOneSource(buildSnapshotSource(instance))),
+                ),
+              { concurrency: "unbounded", discard: true },
+            ),
           ),
           Effect.andThen(Ref.get(providersRef)),
           Effect.onExit((exit) =>

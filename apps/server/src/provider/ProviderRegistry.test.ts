@@ -5,6 +5,7 @@ import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it, assert, expect } from "@effect/vitest";
+import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1515,10 +1516,10 @@ it.layer(
       }),
     );
 
-    it.effect("shares one in-flight pass between concurrent untargeted refreshes", () =>
+    it.effect("shares one fresh usage probe between concurrent untargeted refreshes", () =>
       Effect.gen(function* () {
-        const driver = ProviderDriverKind.make("codex");
-        const instanceId = ProviderInstanceId.make("codex");
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const instanceId = ProviderInstanceId.make("claudeAgent");
         const provider = {
           instanceId,
           driver,
@@ -1532,6 +1533,21 @@ it.layer(
           slashCommands: [],
           skills: [],
         } as const satisfies ServerProvider;
+        const publishedWindow = { id: "five_hour", kind: "session", label: "Session" } as const;
+        const withUsage = (usedPercent: number): ServerProvider => ({
+          ...provider,
+          usageLimits: {
+            checkedAt: provider.checkedAt,
+            windows: [{ ...publishedWindow, usedPercent }],
+          },
+        });
+        const liveReport = yield* Ref.make(withUsage(8));
+        const probeCache = yield* Cache.make({
+          lookup: (_: void) => Ref.get(liveReport),
+          capacity: 1,
+          timeToLive: "5 minutes",
+        });
+        const cachedReport = yield* Cache.get(probeCache, undefined);
         const refreshCalls = yield* Ref.make(0);
         const probeStarted = yield* Deferred.make<void>();
         const releaseProbe = yield* Deferred.make<void>();
@@ -1539,9 +1555,13 @@ it.layer(
           {
             instanceId,
             driverKind: driver,
-            continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
+            continuationIdentity: {
+              driverKind: driver,
+              continuationKey: "claudeAgent:instance:claudeAgent",
+            },
             displayName: undefined,
             enabled: true,
+            invalidateCaches: Cache.invalidateAll(probeCache),
             snapshot: {
               resolveMaintenance: () =>
                 Effect.succeed(
@@ -1550,12 +1570,12 @@ it.layer(
                     packageName: null,
                   }),
                 ),
-              getSnapshot: Effect.succeed(provider),
+              getSnapshot: Effect.succeed(cachedReport),
               refresh: Effect.gen(function* () {
                 yield* Ref.update(refreshCalls, (count) => count + 1);
                 yield* Deferred.succeed(probeStarted, undefined);
                 yield* Deferred.await(releaseProbe);
-                return provider;
+                return yield* Cache.get(probeCache, undefined);
               }),
               streamChanges: Stream.empty,
               applyUsageLimits: () => Effect.void,
@@ -1592,17 +1612,20 @@ it.layer(
 
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
+          const firstFreshReport = withUsage(23);
+          yield* Ref.set(liveReport, firstFreshReport);
           const first = yield* registry.refresh().pipe(Effect.forkChild);
           yield* Deferred.await(probeStarted);
-          const second = yield* registry.refresh().pipe(Effect.forkChild);
-          yield* Effect.yieldNow;
+          const second = yield* Effect.forkChild(registry.refresh(), { startImmediately: true });
           assert.strictEqual(yield* Ref.get(refreshCalls), 1);
           yield* Deferred.succeed(releaseProbe, undefined);
-          expect(yield* Fiber.join(first)).toEqual([expect.objectContaining(provider)]);
-          expect(yield* Fiber.join(second)).toEqual([expect.objectContaining(provider)]);
+          expect(yield* Fiber.join(first)).toEqual([expect.objectContaining(firstFreshReport)]);
+          expect(yield* Fiber.join(second)).toEqual([expect.objectContaining(firstFreshReport)]);
           assert.strictEqual(yield* Ref.get(refreshCalls), 1);
 
-          yield* registry.refresh();
+          const secondFreshReport = withUsage(24);
+          yield* Ref.set(liveReport, secondFreshReport);
+          expect(yield* registry.refresh()).toEqual([expect.objectContaining(secondFreshReport)]);
           assert.strictEqual(yield* Ref.get(refreshCalls), 2);
         }).pipe(Effect.provide(runtimeServices));
       }),
