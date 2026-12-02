@@ -41,6 +41,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
 > {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly onAuthorizationUrl?: (url: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+  readonly useTerminalLogin?: boolean;
   readonly clientFileReads?: boolean;
   readonly authMethod?: AntigravityAuthMethod;
 }
@@ -63,7 +64,8 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
     AcpSessionRuntime.layer({
       ...input,
       authMethodId: input.authMethod ?? "oauth-personal",
-      authenticateEagerly: true,
+      authenticateEagerly: !input.useTerminalLogin,
+      authenticateOnAuthRequired: !input.useTerminalLogin,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
       clientInfo: { name: "t3-code", title: "T3 Code", version: packageJson.version },

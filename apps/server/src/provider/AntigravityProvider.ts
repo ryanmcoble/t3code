@@ -161,6 +161,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   options: AntigravityProviderOptions,
 ) {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  const signInMessage = settings.useTerminalLogin
+    ? "Sign in with agy in a terminal on this environment, then refresh models."
+    : SIGN_IN_MESSAGE;
   const initialDraft = {
     ...buildServerProvider({
       presentation: { displayName: "Antigravity", showInteractionModeToggle: false },
@@ -177,7 +180,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           : "Antigravity is disabled in T3 Code settings.",
       },
     }),
-    setup: { canAuthenticate: true, canInstall: true },
+    setup: { canAuthenticate: !settings.useTerminalLogin, canInstall: !settings.useTerminalLogin },
     supportsConversationRollback: false,
     supportsTextGeneration: false,
     workspaceSnapshots: [],
@@ -237,8 +240,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         (authenticated
           ? undefined
           : draft.auth.status === "unauthenticated"
-            ? SIGN_IN_MESSAGE
-            : AUTH_UNCHECKED_MESSAGE);
+            ? signInMessage
+            : settings.useTerminalLogin
+              ? "Refresh models to check your terminal sign-in."
+              : AUTH_UNCHECKED_MESSAGE);
       return {
         ...state,
         draft: {
@@ -403,7 +408,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             ...state.draft,
             auth: { status: "unauthenticated" },
             status: "warning",
-            message: SIGN_IN_MESSAGE,
+            message: signInMessage,
             checkedAt: updatedAt,
             models: [],
             slashCommands: [],

@@ -183,6 +183,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       return handle;
     }),
   );
+  if (options.config?.useTerminalLogin) {
+    const dir = path.join(root, "instance-bin");
+    yield* fs.makeDirectory(dir, { recursive: true });
+    yield* fs.symlink(first.executablePath, path.join(dir, "agy"));
+  }
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
@@ -274,6 +279,29 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect.skipIf(windowsHost)(
+    "opens a session with the terminal profile without login or logout RPCs",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ config: { useTerminalLogin: true } });
+        yield* h.refresh();
+        expect((yield* h.instance.snapshot.getSnapshot).auth.status).toBe("authenticated");
+        expect(h.acquisitions).toHaveLength(0);
+        expect(h.launches[0]).toMatchObject({
+          args: ["acp"],
+          credentialKeys: [],
+          profileDirectory: undefined,
+          forceFileStorage: undefined,
+          harnessPath: undefined,
+        });
+        const logout = yield* h.instance.auth!.logout(Effect.void).pipe(Effect.flip);
+        expect(logout.detail).toContain("agy");
+        const methods = (yield* h.readRequests).map((r) => r.method);
+        expect(methods).toContain("session/new");
+        expect(methods).not.toContain("auth/login");
+        expect(methods).not.toContain("logout");
+      }),
+  );
   it.effect.skipIf(windowsHost)("refuses an old runtime before login or session creation", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ reportedVersion: "agy_acp_server_1.5.0" });

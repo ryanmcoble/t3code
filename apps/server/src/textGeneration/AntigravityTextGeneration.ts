@@ -48,6 +48,7 @@ type AntigravityTextRuntime = Pick<
 >;
 
 export interface AntigravityTextGenerationOptions {
+  readonly useTerminalLogin?: boolean;
   readonly profileDirectory: string;
   readonly defaultModel?: Effect.Effect<string | undefined>;
   readonly makeRuntime: (
@@ -94,10 +95,12 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const available = isAntigravityTextGenerationAvailable(options.profileDirectory).pipe(
-    Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provideService(Path.Path, path),
-  );
+  const available = options.useTerminalLogin
+    ? Effect.succeed(false)
+    : isAntigravityTextGenerationAvailable(options.profileDirectory).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+      );
 
   const runAntigravityJson = Effect.fn("AntigravityTextGeneration.runJson")(
     function* <S extends Schema.Top>(input: TextGenerationOperations.Request<S>) {
@@ -109,7 +112,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           return yield* new TextGenerationError({
             operation,
             detail:
-              "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model.",
+              "Antigravity text generation requires an isolated profile without global hooks or MCP configuration. Select another system model.",
           });
         }
 

@@ -796,6 +796,14 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
+    useTerminalLogin: Schema.optionalKey(Schema.Boolean).pipe(
+      Schema.annotateKey({
+        title: "Use my terminal sign-in",
+        providerSettingsForm: { control: "switch" },
+        description:
+          "Run agy acp with the Google account signed in to the terminal CLI on this environment.",
+      }),
+    ),
     authMethod: AntigravityAuthMethod.pipe(
       Schema.withDecodingDefault(Effect.succeed("oauth-personal" as const)),
       Schema.annotateKey({
@@ -852,7 +860,9 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"] },
+  {
+    order: ["useTerminalLogin", "authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"],
+  },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 

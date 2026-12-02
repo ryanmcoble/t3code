@@ -16,6 +16,10 @@ Installation continues if you leave settings or reconnect. Setup requires
 permission to operate the environment; update an older server if it does not offer
 Antigravity setup.
 
+### Use your terminal sign-in
+
+Sign in once with `agy` in a terminal on the machine hosting the environment. In the Antigravity provider settings, select **Google account**, enable **Use my terminal sign-in**, and refresh models. T3 launches `agy acp` with the CLI’s normal profile. Set **Binary path** to the CLI executable if T3 cannot find it. Disable the provider to disconnect T3 while keeping the terminal signed in.
+
 ### Sign in from a remote device
 
 Google returns to a `127.0.0.1` address. It can finish directly when your browser is
