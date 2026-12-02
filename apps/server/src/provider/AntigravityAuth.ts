@@ -40,6 +40,7 @@ const UNREACHABLE_MESSAGE =
   "Antigravity could not reach Google. Check this machine's network connection, then start sign-in again.";
 const FORWARDING_FAILED_MESSAGE = "Could not deliver the sign-in response. Start sign-in again.";
 const isSetupError = Schema.is(ProviderSetupError);
+const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 
 interface AuthSnapshot {
@@ -110,6 +111,13 @@ function visibleSnapshot(snapshot: AuthSnapshot, ownerSessionId: string): Provid
 function safeAuthFailure(cause: Cause.Cause<unknown>, usesBrowser: boolean): string {
   const error = Cause.findErrorOption(cause);
   if (Option.isSome(error)) {
+    if (
+      isAcpTransportError(error.value) &&
+      error.value.cause === "antigravity-runtime-version" &&
+      error.value.detail
+    ) {
+      return error.value.detail;
+    }
     if (isSetupError(error.value)) {
       return error.value.detail;
     }

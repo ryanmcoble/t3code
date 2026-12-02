@@ -51,8 +51,10 @@ account.
 
 ## Runtime installation
 
-Managed installation supports Apple Silicon macOS, Linux x64 or ARM64, and Windows
-x64 or ARM64. Intel Macs can connect to a supported remote environment. Allow
+T3 requires ACP runtime 1.5.1 or newer. The managed installer provides 1.5.2.
+
+Managed installation supports Apple Silicon and Intel macOS, Linux x64 or ARM64, and Windows
+x64 or ARM64. Allow
 several GB of free disk space, especially on Linux.
 
 ### Use a manual installation
@@ -131,9 +133,7 @@ is refused while the runtime is in use.
 
 ## Check access and troubleshoot
 
-Open **Usage > Limits** to see the remaining Gemini and shared Claude/GPT allowances
-for Google sign-ins. Each group has separate five-hour and weekly limits and reset
-times. Limits refresh with provider status and include usage outside T3 Code.
+Use Google's official Antigravity interface to check remaining quota. T3 reads local usage history and receives rate-limit errors through ACP.
 
 A server restart keeps your Google sign-in. The provider shows the saved account
 until a session, a refresh, or a sign-out reports something new.
