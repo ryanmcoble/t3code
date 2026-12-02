@@ -30,6 +30,7 @@ export interface DesktopSettings {
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
   readonly mainWindowMaximized: boolean;
+  readonly mainWindowDisplay?: DesktopWindowDisplay;
   readonly serverExposureMode: DesktopServerExposureMode;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
@@ -58,6 +59,12 @@ export const DesktopWindowBoundsSchema = Schema.Struct({
   height: Schema.Int.check(Schema.isGreaterThanOrEqualTo(MIN_MAIN_WINDOW_SIZE.height)),
 });
 export type DesktopWindowBounds = typeof DesktopWindowBoundsSchema.Type;
+const DesktopWindowDisplaySchema = Schema.Struct({ id: Schema.Int, x: Schema.Int, y: Schema.Int });
+export type DesktopWindowDisplay = typeof DesktopWindowDisplaySchema.Type;
+const decodeWindowDisplay = Schema.decodeUnknownOption(DesktopWindowDisplaySchema);
+const windowDisplayEquivalence = Option.makeEquivalence(
+  Schema.toEquivalence(DesktopWindowDisplaySchema),
+);
 export const DEFAULT_MAIN_WINDOW_SIZE = {
   width: 1100,
   height: 780,
@@ -90,6 +97,7 @@ const DesktopSettingsDocument = Schema.Struct({
   linuxPasswordStore: Schema.optionalKey(Schema.Unknown),
   mainWindowBounds: Schema.optionalKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
+  mainWindowDisplay: Schema.optionalKey(Schema.Unknown),
   serverExposureMode: Schema.optionalKey(DesktopServerExposureModeSchema),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
@@ -149,6 +157,7 @@ export class DesktopAppSettings extends Context.Service<
     readonly setMainWindowBounds: (
       bounds: DesktopWindowBounds,
       isMaximized: boolean,
+      display?: DesktopWindowDisplay,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setServerExposureMode: (
       mode: DesktopServerExposureMode,
@@ -204,6 +213,8 @@ function normalizeDesktopSettingsDocument(
 ): DesktopSettings {
   const defaultSettings = resolveDefaultDesktopSettings(appVersion);
   const mainWindowBounds = normalizeMainWindowBounds(parsed.mainWindowBounds);
+  const display =
+    mainWindowBounds === null ? Option.none() : decodeWindowDisplay(parsed.mainWindowDisplay);
   const parsedUpdateChannel = Option.fromNullishOr(parsed.updateChannel);
   const isLegacySettings = parsed.updateChannelConfiguredByUser === undefined;
   const updateChannelConfiguredByUser =
@@ -219,6 +230,7 @@ function normalizeDesktopSettingsDocument(
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
+    ...(Option.isSome(display) ? { mainWindowDisplay: display.value } : {}),
     serverExposureMode:
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
@@ -248,6 +260,8 @@ function toDesktopSettingsDocument(
   }
   if (settings.mainWindowBounds !== null) {
     document.mainWindowBounds = settings.mainWindowBounds;
+    if (settings.mainWindowDisplay !== undefined)
+      document.mainWindowDisplay = settings.mainWindowDisplay;
   }
   if (settings.mainWindowMaximized) {
     document.mainWindowMaximized = true;
@@ -296,13 +310,20 @@ function setMainWindowBounds(
   settings: DesktopSettings,
   bounds: DesktopWindowBounds,
   isMaximized: boolean,
+  display: DesktopWindowDisplay | undefined,
 ): DesktopSettings {
+  const { mainWindowDisplay, ...otherSettings } = settings;
   return settings.mainWindowBounds !== null &&
     desktopWindowBoundsEquivalence(settings.mainWindowBounds, bounds) &&
-    settings.mainWindowMaximized === isMaximized
+    settings.mainWindowMaximized === isMaximized &&
+    windowDisplayEquivalence(
+      Option.fromUndefinedOr(mainWindowDisplay),
+      Option.fromUndefinedOr(display),
+    )
     ? settings
     : {
-        ...settings,
+        ...otherSettings,
+        ...(display === undefined ? {} : { mainWindowDisplay: display }),
         mainWindowBounds: bounds,
         mainWindowMaximized: isMaximized,
       };
@@ -522,7 +543,7 @@ export const make = Effect.gen(function* () {
       return yield* SynchronizedRef.setAndGet(settingsRef, settings);
     }).pipe(Effect.withSpan("desktop.settings.load")),
     setMainWindowBounds: Effect.fn("desktop.settings.setMainWindowBounds")(
-      function* (bounds, isMaximized) {
+      function* (bounds, isMaximized, display) {
         yield* Effect.annotateCurrentSpan({
           x: bounds.x,
           y: bounds.y,
@@ -531,7 +552,9 @@ export const make = Effect.gen(function* () {
           isMaximized,
         });
 
-        return yield* persist((settings) => setMainWindowBounds(settings, bounds, isMaximized));
+        return yield* persist((settings) =>
+          setMainWindowBounds(settings, bounds, isMaximized, display),
+        );
       },
     ),
     setServerExposureMode: Effect.fn("desktop.settings.setServerExposureMode")(function* (mode) {
@@ -603,8 +626,10 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         get: SynchronizedRef.get(settingsRef),
         load: SynchronizedRef.get(settingsRef),
         setMainWindowBounds: Effect.fn("DesktopAppSettings.setMainWindowBounds")(
-          function (bounds, isMaximized) {
-            return update((settings) => setMainWindowBounds(settings, bounds, isMaximized));
+          function (bounds, isMaximized, display) {
+            return update((settings) =>
+              setMainWindowBounds(settings, bounds, isMaximized, display),
+            );
           },
         ),
         setServerExposureMode: Effect.fn("DesktopAppSettings.setServerExposureMode")(
