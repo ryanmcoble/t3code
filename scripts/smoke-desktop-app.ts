@@ -5,6 +5,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeNet from "node:net";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
 import { _electron, type ElectronApplication } from "playwright-core";
@@ -28,6 +29,19 @@ if (!executable)
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-launch-check");
 
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launch-"));
+const port = await new Promise<number>((resolve, reject) => {
+  const listener = NodeNet.createServer();
+  listener.on("error", reject);
+  listener.listen(0, "127.0.0.1", () => {
+    const address = listener.address();
+    if (!address || typeof address === "string") {
+      listener.close();
+      reject(new Error("Could not allocate an isolated smoke-test port."));
+      return;
+    }
+    listener.close((error) => (error ? reject(error) : resolve(address.port)));
+  });
+});
 const t3Home = NodePath.join(home, "t3");
 NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
@@ -46,6 +60,7 @@ try {
       XDG_CONFIG_HOME: NodePath.join(home, ".config"),
       XDG_DATA_HOME: NodePath.join(home, ".local/share"),
       T3CODE_HOME: t3Home,
+      T3CODE_PORT: String(port),
       T3CODE_TELEMETRY_ENABLED: "false",
       T3CODE_DISABLE_AUTO_UPDATE: "true",
     },
@@ -58,6 +73,9 @@ try {
   try {
     step = `finding "${THREAD_TITLE}" in the sidebar`;
     const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
+    const settled = page.getByRole("treeitem", { name: /^Settled/ });
+    await thread.or(settled).first().waitFor({ timeout: STEP_TIMEOUT_MS });
+    if (!(await thread.isVisible())) await settled.click();
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
     step = "opening the thread";
     await thread.click();
