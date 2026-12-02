@@ -458,6 +458,7 @@ export const AntigravityDriver: ProviderDriver<
     );
     const defaultModel = currentCatalog.pipe(Effect.map((catalog) => catalog?.defaultChatModel));
     const orchestrationAdapter = yield* makeAntigravityAdapterV2({
+      terminalLogin,
       instanceId,
       selfInvocation,
       makeRuntime,

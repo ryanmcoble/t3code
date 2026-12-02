@@ -101,7 +101,12 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(Effect.provide(context));
 });
 
-export function antigravityPermissionMode(runtimeMode: RuntimeMode): string {
+export function antigravityPermissionMode(
+  runtimeMode: RuntimeMode,
+  terminalLogin: boolean,
+): string {
+  // agy acp asks in default mode; T3 resolves each request against the current turn policy.
+  if (terminalLogin) return "default";
   switch (runtimeMode) {
     case "full-access":
       return "yolo";
