@@ -14,9 +14,17 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
+  antigravityPermissionMode,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
 } from "./AntigravityAcpSupport.ts";
+
+it("keeps terminal CLI approvals under the live T3 policy", () => {
+  expect(antigravityPermissionMode("full-access", true)).toBe("default");
+  expect(antigravityPermissionMode("approval-required", true)).toBe("default");
+  expect(antigravityPermissionMode("auto-accept-edits", true)).toBe("default");
+  expect(antigravityPermissionMode("full-access", false)).toBe("yolo");
+});
 
 const modelConfig = {
   id: "model",
