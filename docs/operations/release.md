@@ -621,6 +621,18 @@ Notes:
     [macOS Browsers Passkeys form](https://developer.apple.com/contact/request/macos-browsers-passkeys/).
     After approval, regenerate the profile and update `MACOS_PROVISIONING_PROFILE`.
 
+### Local fork updates on macOS
+
+Set `T3CODE_DESKTOP_MAC_SIGN_IDENTITY` to the name of a Developer ID Application identity in the
+build Mac's Keychain and use `vp run dist:desktop:artifact` to build the fork. This uses the ordinary
+Electron entitlements without requiring a passkey provisioning profile. Use the same signed artifact
+on each Mac and verify it with `codesign --verify --deep --strict` before installing. Keep the bundle
+identifier, signing team, and install path stable. Ad hoc re-signing changes the code requirement that
+macOS uses to remember permissions.
+
+For private CLI archives, use the same Developer ID identity in `T3CODE_CLI_MAC_SIGN_IDENTITY`.
+Keep the installed background service launcher in place when updating its runtime.
+
 ## 3) Azure Trusted Signing setup (Windows)
 
 Required secrets used by the workflow:

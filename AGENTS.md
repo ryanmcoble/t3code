@@ -145,6 +145,15 @@ For mobile verification, a missing or outdated native client is an install step,
 
 `evals/` checks how real models behave with T3 Code's model-facing text: agent instructions, MCP tool descriptions and schemas, and generated titles. Before you change that text, read [evals/README.md](evals/README.md) and run the evals it names. When you fix a model behavior bug, add a case that fails before the fix.
 
+## Personal fork rollout
+
+For Ryan's installed Mac apps, use the Developer ID signing profile in
+`~/Library/Application Support/T3 Code Fork/signing.env`. Build and sign once on the M4 Max, check
+the signed artifact, and install it in place on both Macs. Preserve the team, bundle ID, app path,
+and background service launcher. Never replace the artifact's signature with an ad hoc signature.
+Use the existing iPhone bundle ID and development provisioning profile on the M4 Pro. A server-only
+change that the installed iPhone client already supports does not require an iPhone reinstall.
+
 ## Pull requests
 
 - Never make a PR unless the developer explicitly asks you to do so.
