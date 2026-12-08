@@ -57,6 +57,7 @@ import { makeAntigravityAdapterV2 } from "../../orchestration-v2/Adapters/Antigr
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -384,7 +385,8 @@ export const AntigravityDriver: ProviderDriver<
     const authFlow: AntigravityAuth = yield* makeAntigravityAuth({
       instanceId,
       makeRuntime: makeDisposableRuntime,
-      onAuthenticated: publishCatalog,
+      onAuthenticated: (started, runtime) =>
+        provider.onSignedOut.pipe(Effect.andThen(publishCatalog(started, runtime))),
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
     });
@@ -434,7 +436,18 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    const probeUsage = yield* makeAntigravityUsageProbe({
+      authMethod: auth.authMethod,
+      environment: processEnvironment,
+      login: terminalLogin
+        ? { kind: "terminal", home: userHome }
+        : { kind: "managed", profileDirectory },
+      executable: terminalLogin
+        ? resolveTerminal.pipe(Effect.map((executablePath) => ({ executablePath, version: null })))
+        : installation.acquire(settings.binaryPath, processEnvironment),
+    });
     const provider = yield* makeAntigravityProvider(settings, {
+      ...(authConfigIssue === null ? { probeUsage } : {}),
       stampIdentity: classifyModels,
       probe,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },

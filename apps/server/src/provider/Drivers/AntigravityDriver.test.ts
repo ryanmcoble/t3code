@@ -88,6 +88,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       [
         "#!/bin/sh",
+        `[ "$1" != "usage" ] || { echo 'Error: unexpected argument "usage".' >&2; exit 1; }`,
         ...(loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -164,6 +165,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         return yield* Effect.die("Unexpected process pipeline.");
       const handle = yield* spawner.spawn(command);
       const environment = command.options.env ?? {};
+      if (command.args[0] === "usage") return handle;
       launches.push({
         command: command.command,
         args: command.args,

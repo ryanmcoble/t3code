@@ -102,6 +102,9 @@ Claude resets are not available when the server runs on macOS, where Claude keep
 Keychain. On narrow screens, numbered rows below
 the bar show each account's quota, countdown, and credits. Tap a row to open its details.
 
+Antigravity shows 5-hour and weekly limits for Gemini and Claude/GPT. It requires Antigravity
+CLI 1.5.22 or newer and works with either a T3 Code Google sign-in or an existing terminal sign-in.
+
 The same account signed in on more than one environment, or reported by a hub as well, counts once.
 Filter with the environment dropdown to see what a single machine has.
 
