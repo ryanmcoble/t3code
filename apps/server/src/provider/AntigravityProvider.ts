@@ -6,10 +6,15 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   type ServerProviderSlashCommand,
+  type ServerProviderUsageLimits,
+  type ServerSettingsError,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -31,10 +36,13 @@ import {
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
 
+import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
+
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
+const USAGE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const HEALTH_CHECK_TIMEOUT = "90 seconds";
 const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
@@ -151,6 +159,7 @@ interface AntigravityProviderOptions {
     EffectAcpSchema.InitializeResponse,
     EffectAcpErrors.AcpError | ProviderSetupError
   >;
+  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
@@ -206,6 +215,60 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     Effect.flatMap((state) => options.stampIdentity(state.draft)),
   );
 
+  // Launching agy for quota must not delay health checks or session startup.
+  const usageRead = yield* FiberHandle.make();
+  const republish = yield* Deferred.make<Effect.Effect<ServerProvider, ServerSettingsError>>();
+  const scope = yield* Effect.scope;
+  let lastUsageReadAt: number | undefined;
+
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (fresh = false) {
+    if (!settings.enabled || !options.probeUsage) return;
+    const state = yield* SubscriptionRef.get(metadata);
+    if (state.draft.auth.status === "unauthenticated") return;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      !fresh &&
+      lastUsageReadAt !== undefined &&
+      now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+    ) {
+      return;
+    }
+    yield* FiberHandle.run(
+      usageRead,
+      Effect.sync(() => {
+        lastUsageReadAt = now;
+      }).pipe(
+        Effect.andThen(options.probeUsage),
+        Effect.flatMap((probed) =>
+          SubscriptionRef.update(metadata, (current) =>
+            current.draft.auth.status === "unauthenticated"
+              ? current
+              : {
+                  ...current,
+                  draft: {
+                    ...current.draft,
+                    usageLimits: resolveUsageLimitsAfterProbe({
+                      published: current.draft.usageLimits,
+                      probed,
+                    }),
+                  },
+                },
+          ),
+        ),
+        // Enrichment preserves the published quota. Publish it through the provider refresh.
+        Effect.andThen(
+          Deferred.await(republish).pipe(
+            Effect.flatten,
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(scope),
+          ),
+        ),
+        Effect.asVoid,
+      ),
+      { onlyIfMissing: true, startImmediately: false },
+    );
+  });
+
   const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {
     if (!settings.enabled) return yield* getSnapshot;
     const before = yield* SubscriptionRef.get(metadata);
@@ -253,7 +316,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           version: version === "unknown" ? draft.version : version || draft.version,
           status: errorMessage ? "error" : authenticated ? "ready" : "warning",
           checkedAt: updatedAt,
-          usageLimits: undefined,
+          usageLimits: missingInstallation ? undefined : draft.usageLimits,
           ...(missingInstallation
             ? {
                 models: [],
@@ -273,6 +336,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         },
       } satisfies AntigravityProviderState;
     });
+    if (initialized !== undefined) yield* refreshUsage();
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -296,6 +360,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         ),
       ),
   });
+
+  yield* Deferred.succeed(republish, managed.refresh);
 
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -329,7 +395,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             label: options.auth?.label ?? "Google account",
           },
           checkedAt: updatedAt,
-          usageLimits: undefined,
           models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels),
           supportsTextGeneration,
           ...(cwd
@@ -348,6 +413,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         },
       } satisfies AntigravityProviderState;
     });
+    yield* refreshUsage();
   });
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
@@ -419,8 +485,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           },
         }) satisfies AntigravityProviderState,
     );
+    yield* FiberHandle.clear(usageRead);
+    lastUsageReadAt = undefined;
     discoveredSkills.clear();
     thinkingLevels.clear();
+    if (options.probeUsage) yield* managed.refresh.pipe(Effect.ignoreCause({ log: true }));
   });
 
   const snapshotForCwd = Effect.fn("AntigravityProvider.snapshotForCwd")(function* (
@@ -452,7 +521,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
 
   return {
-    snapshot: { ...managed, getSnapshot },
+    snapshot: { ...managed, getSnapshot, refreshUsage: refreshUsage(true) },
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,

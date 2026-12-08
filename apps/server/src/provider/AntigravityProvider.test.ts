@@ -6,6 +6,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSetupError,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -130,6 +131,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   options: {
     readonly enabled?: boolean;
     readonly safe?: boolean;
+    readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
   } = {},
 ) {
   const initialProbe = yield* Deferred.make<EffectAcpSchema.InitializeResponse, ProbeError>();
@@ -147,6 +149,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
         Effect.andThen(Ref.get(probe)),
         Effect.flatten,
       ),
+      ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
       supportsTextGeneration: Ref.update(safetyCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(safety)),
         Effect.flatten,
@@ -350,6 +353,31 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           expectedCommands,
         );
         expect(yield* Ref.get(harness.probeCalls)).toBe(1);
+      }),
+    ),
+  );
+
+  it.effect("publishes background quota reads and clears them on sign-out", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const quota = yield* Deferred.make<ServerProviderUsageLimits>();
+        const harness = yield* makeHarness({ probeUsage: Deferred.await(quota) });
+        const quotaPublished = yield* Stream.toPull(
+          harness.provider.snapshot.streamChanges.pipe(
+            Stream.filter((snapshot) => snapshot.usageLimits?.windows.length === 1),
+          ),
+        );
+        yield* harness.initialize;
+        const limits = {
+          checkedAt: "2026-12-08T12:00:00.000Z",
+          windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 25 }],
+        } as const;
+        yield* Deferred.succeed(quota, limits);
+        const [snapshot] = yield* quotaPublished;
+        expect(snapshot.usageLimits).toEqual(limits);
+        yield* harness.provider.onSignedOut;
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        expect((yield* harness.provider.snapshot.refresh).usageLimits).toBeUndefined();
       }),
     ),
   );
