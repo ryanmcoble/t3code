@@ -104,6 +104,9 @@ the bar show each account's quota, countdown, and credits. Tap a row to open its
 
 Antigravity shows 5-hour and weekly limits for Gemini and Claude/GPT. It requires Antigravity
 CLI 1.5.22 or newer and works with either a T3 Code Google sign-in or an existing terminal sign-in.
+To show one quota for a Google account used on several machines, open **Settings → Providers → Antigravity**
+and set the same **Usage account label** on each environment. Use a different label for each different
+Google account. T3 Code uses the freshest reading for each label.
 
 The same account signed in on more than one environment, or reported by a hub as well, counts once.
 Filter with the environment dropdown to see what a single machine has.

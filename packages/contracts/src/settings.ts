@@ -855,13 +855,29 @@ export const AntigravitySettings = makeProviderSettingsSchema(
         providerSettingsForm: { placeholder: "Automatic", clearWhenEmpty: "persist" },
       }),
     ),
+    usageAccountLabel: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(64))).pipe(
+      Schema.annotateKey({
+        title: "Usage account label",
+        description:
+          "Set the same label on every environment using this Google account to show one quota bar.",
+        providerSettingsForm: { placeholder: "Optional, e.g. Personal", clearWhenEmpty: "omit" },
+      }),
+    ),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
   {
-    order: ["useTerminalLogin", "authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"],
+    order: [
+      "useTerminalLogin",
+      "authMethod",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+      "usageAccountLabel",
+    ],
   },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;

@@ -58,6 +58,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly terminalLogin?: boolean;
+  readonly usageAccountLabel?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -80,6 +81,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
       ? { kind: "terminal", home: root }
       : { kind: "managed", profileDirectory },
     authMethod: "oauth-personal",
+    usageAccountLabel: input.usageAccountLabel,
     environment: { PATH: "/usr/bin:/bin", HOME: root },
     executable: Effect.succeed({
       executablePath,
@@ -142,6 +144,23 @@ describe("Antigravity usage limits", () => {
           ].join("\n"),
         });
         expect(limits.windows.map((window) => window.id)).toContain("gemini-5h");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("identifies a labeled account across terminal and managed sign-ins", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const script = `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`;
+        const [managed, terminal, other, unlabeled] = yield* Effect.all([
+          probeWith({ script, usageAccountLabel: "Personal" }),
+          probeWith({ script, terminalLogin: true, usageAccountLabel: " personal " }),
+          probeWith({ script, usageAccountLabel: "Work" }),
+          probeWith({ script }),
+        ]);
+        expect(managed.credentialFingerprint).toMatch(/^label:[a-f0-9]{64}$/);
+        expect(terminal.credentialFingerprint).toBe(managed.credentialFingerprint);
+        expect(other.credentialFingerprint).not.toBe(managed.credentialFingerprint);
+        expect(unlabeled.credentialFingerprint).toBeUndefined();
       }).pipe(Effect.scoped),
     );
 
