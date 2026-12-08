@@ -7,6 +7,8 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as Crypto from "effect/Crypto";
+import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -123,6 +125,7 @@ function antigravityUsageOutputToLimits(
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly authMethod: AntigravitySettings["authMethod"];
+  readonly usageAccountLabel?: string | undefined;
   readonly environment: NodeJS.ProcessEnv;
   readonly login:
     | { readonly kind: "managed"; readonly profileDirectory: string }
@@ -141,6 +144,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* HostProcess.Platform,
     input.environment,
   );
+  const label = input.usageAccountLabel?.trim().toLowerCase();
+  const crypto = yield* Crypto.Crypto;
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     // API-key and Agent Platform sign-ins have no account quota.
@@ -212,7 +217,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    if (Number(exitCode) === 0) {
+      const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
+      if (!label || limits.unavailable) return limits;
+      const digest = yield* crypto.digest("SHA-256", new TextEncoder().encode(label));
+      return { ...limits, credentialFingerprint: `label:${Hex.encode(digest)}` };
+    }
     if (/please sign in/i.test(stderr.text)) {
       return makeUnavailableUsageLimits({
         checkedAt,

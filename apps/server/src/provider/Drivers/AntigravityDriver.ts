@@ -438,6 +438,7 @@ export const AntigravityDriver: ProviderDriver<
 
     const probeUsage = yield* makeAntigravityUsageProbe({
       authMethod: auth.authMethod,
+      usageAccountLabel: settings.usageAccountLabel,
       environment: processEnvironment,
       login: terminalLogin
         ? { kind: "terminal", home: userHome }
