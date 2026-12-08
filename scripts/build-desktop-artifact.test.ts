@@ -495,6 +495,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("requires the selected Keychain identity for local macOS signing", () =>
+    Effect.gen(function* () {
+      const identity = "Developer ID Application: Fork Builder";
+      const config = yield* createBuildConfig(
+        "mac",
+        "zip",
+        "0.0.33-local.123",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+        identity,
+      );
+      assert.equal(config.forceCodeSigning, true);
+      assert.propertyVal(config.mac, "identity", "Fork Builder");
+      assert.property(config.mac, "sign");
+      assert.notProperty(config.mac, "provisioningProfile");
+    }),
+  );
+
   it.effect("omits update feeds for pull request preview builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(
