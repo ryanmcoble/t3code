@@ -505,7 +505,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         false,
         false,
         undefined,
-        undefined,
+        { entitlementsPath: "/stage/entitlements.mac.plist" },
         false,
         "arm64",
         identity,
@@ -513,6 +513,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(config.forceCodeSigning, true);
       assert.propertyVal(config.mac, "identity", "Fork Builder");
       assert.property(config.mac, "sign");
+      assert.propertyVal(config.mac, "entitlements", "/stage/entitlements.mac.plist");
+      assert.propertyVal(config.mac, "entitlementsInherit", "/stage/entitlements.mac.plist");
       assert.notProperty(config.mac, "provisioningProfile");
     }),
   );
