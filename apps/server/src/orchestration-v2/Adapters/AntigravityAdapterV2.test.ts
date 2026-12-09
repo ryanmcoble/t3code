@@ -119,6 +119,67 @@ describe("AntigravityAdapterV2 flavor", () => {
       outcome: { outcome: "selected", optionId: "opt-dev" },
     });
   });
+
+  it("shows Antigravity form choices and returns their native values", () => {
+    const form = flavor.extractElicitationForm?.({
+      mode: "form",
+      sessionId: "mock-session-1",
+      message: "Antigravity has 2 question(s) for you.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q2: {
+            type: "array",
+            title: "Choose toppings",
+            items: { type: "string", enum: ["Olives", "Basil"] },
+          },
+          q2_other: { type: "string", title: "Other" },
+          q1: {
+            type: "string",
+            title: "Choose Red or Blue",
+            oneOf: [
+              { const: "1", title: "Red" },
+              { const: "2", title: "Blue" },
+            ],
+          },
+          q1_other: { type: "string", title: "Other" },
+        },
+      },
+    });
+    assert.deepEqual(
+      form?.questions.map(({ id, question, options, multiSelect, allowCustomAnswer }) => ({
+        id,
+        question,
+        labels: options.map(({ label }) => label),
+        multiSelect,
+        allowCustomAnswer,
+      })),
+      [
+        {
+          id: "q1",
+          question: "Choose Red or Blue",
+          labels: ["Red", "Blue"],
+          multiSelect: false,
+          allowCustomAnswer: true,
+        },
+        {
+          id: "q2",
+          question: "Choose toppings",
+          labels: ["Olives", "Basil"],
+          multiSelect: true,
+          allowCustomAnswer: true,
+        },
+      ],
+    );
+    assert.deepEqual(form?.respond({ q1: "2", q2: ["Olives", "Basil"] }), {
+      action: "accept",
+      content: { q1: "2", q2: ["Olives", "Basil"] },
+    });
+    assert.deepEqual(form?.respond({ q1: "Green", q2: "Peppers" }), {
+      action: "accept",
+      content: { q1_other: "Green", q2_other: "Peppers" },
+    });
+  });
 });
 
 const layerSession = Layer.mergeAll(
@@ -266,7 +327,10 @@ describe("AntigravityAdapterV2 client file system", () => {
           (line) =>
             JSON.parse(line) as {
               method?: string;
-              params?: { clientCapabilities?: { fs?: unknown }; clientInfo?: { name?: string } };
+              params?: {
+                clientCapabilities?: { fs?: unknown; elicitation?: unknown };
+                clientInfo?: { name?: string };
+              };
             },
         )
         .find((request) => request.method === "initialize");
@@ -274,6 +338,7 @@ describe("AntigravityAdapterV2 client file system", () => {
         readTextFile: true,
         writeTextFile: false,
       });
+      assert.deepEqual(initialize?.params?.clientCapabilities?.elicitation, { form: {} });
       assert.equal(initialize?.params?.clientInfo?.name, "t3-code");
       assert.isUndefined(writeTextFile);
       if (readTextFile === undefined) {
@@ -555,10 +620,19 @@ describe("AntigravityAdapterV2 html_render pages", () => {
                     yield* send({
                       sessionUpdate: "tool_call",
                       toolCallId,
-                      title: "Running html_render",
-                      kind: "other",
                       status: "in_progress",
-                      rawInput,
+                      ...(toolCallId === "published"
+                        ? {
+                            name: "call_mcp_tool",
+                            title: "MCP Tool html_render",
+                            kind: "execute",
+                            rawInput: {
+                              ServerName: "t3-code",
+                              ToolName: "html_render",
+                              Arguments: rawInput,
+                            },
+                          }
+                        : { title: "Running html_render", kind: "other", rawInput }),
                     });
                   }
                   yield* mcpSessions.recordHtmlRender(threadId, report, page("report"));

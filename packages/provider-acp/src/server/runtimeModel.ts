@@ -1094,6 +1094,17 @@ export function extractMcpToolCallIdentity(
   if (meta?.is_mcp_tool_call === true && server.length > 0 && tool.length > 0) {
     return { server, tool };
   }
+  // Antigravity reports call_mcp_tool with the tool's name in its wire title.
+  const proxiedServer = typeof rawInput?.ServerName === "string" ? rawInput.ServerName.trim() : "";
+  const proxiedTool = typeof rawInput?.ToolName === "string" ? rawInput.ToolName.trim() : "";
+  if (
+    proxiedServer.length > 0 &&
+    proxiedTool.length > 0 &&
+    toolCall.data.title === `MCP Tool ${proxiedTool}`
+  ) {
+    const input = isRecord(rawInput?.Arguments) ? rawInput.Arguments : undefined;
+    return { server: proxiedServer, tool: proxiedTool, ...(input === undefined ? {} : { input }) };
+  }
   const claudeCode = isRecord(meta?.claudeCode) ? meta.claudeCode : undefined;
   const gooseToolCall = isRecord(meta?.goose)
     ? isRecord(meta.goose.toolCall)

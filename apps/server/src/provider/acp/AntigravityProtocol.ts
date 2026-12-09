@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
+import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import { unknownRecord } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
 
 const TOOL_TEXT_LIMIT = 8_000;
@@ -37,6 +39,17 @@ const decodeSingleAnswer = Schema.decodeUnknownOption(
   Schema.Union([Schema.String, Schema.Tuple([Schema.String])]),
 );
 const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallContent);
+const isChoiceValues = Schema.is(Schema.Array(Schema.String));
+const isTitledChoices = Schema.is(
+  Schema.Array(
+    Schema.Struct({
+      const: Schema.String,
+      title: Schema.String,
+      description: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+);
+const ASK_QUESTION_ID = /^q\d+$/u;
 
 /** Native questions share the permission method, but their choices are not approvals. */
 export function isAntigravityUserInputRequest(
@@ -135,6 +148,89 @@ export function extractAntigravityUserInputQuestion(
     })),
   };
 }
+
+function antigravityFormOptions(
+  field: Readonly<Record<string, unknown>>,
+): UserInputQuestion["options"] {
+  const options = field.type === "array" ? unknownRecord(field.items) : field;
+  const titled = options?.oneOf ?? options?.anyOf;
+  if (isTitledChoices(titled)) {
+    return titled.map((option) => {
+      const label = option.title.trim() || option.const.trim() || JSON.stringify(option.const);
+      return { value: option.const, label, description: option.description?.trim() || label };
+    });
+  }
+  const values = options?.enum;
+  return isChoiceValues(values)
+    ? values.map((value) => {
+        const label = value.trim() || JSON.stringify(value);
+        return { value, label, description: label };
+      })
+    : [];
+}
+
+/** Antigravity pairs each choice field with an optional `qN_other` text field. */
+export const extractAntigravityElicitationForm: NonNullable<
+  AcpAdapterV2Flavor["extractElicitationForm"]
+> = (request) => {
+  if (request.mode !== "form") return undefined;
+  const schema = unknownRecord(request.requestedSchema);
+  const properties = unknownRecord(schema?.properties);
+  if (properties === undefined) return undefined;
+  const requiredFields = schema?.required;
+  const required = isChoiceValues(requiredFields) ? requiredFields : [];
+  const ids = Object.keys(properties)
+    .filter((id) => ASK_QUESTION_ID.test(id))
+    .toSorted((left, right) => Number(left.slice(1)) - Number(right.slice(1)));
+  if (ids.length === 0) return undefined;
+  const questions: UserInputQuestion[] = [];
+  const consumedFields = new Set<string>();
+  for (const [index, id] of ids.entries()) {
+    const field = unknownRecord(properties[id]);
+    if (field?.type !== "string" && field?.type !== "array") return undefined;
+    const options = antigravityFormOptions(field);
+    if (options.length === 0) return undefined;
+    const otherId = `${id}_other`;
+    const other = unknownRecord(properties[otherId]);
+    const allowCustomAnswer = other?.type === "string" && other.title === "Other";
+    consumedFields.add(id);
+    if (allowCustomAnswer) consumedFields.add(otherId);
+    const title = typeof field.title === "string" ? field.title.trim() : "";
+    const description = typeof field.description === "string" ? field.description.trim() : "";
+    questions.push({
+      id,
+      header: (description && title) || `Question ${index + 1}`,
+      question: description || title || request.message.trim() || "Choose an option.",
+      options,
+      multiSelect: field.type === "array",
+      allowCustomAnswer,
+    });
+  }
+  if (consumedFields.size !== Object.keys(properties).length) return undefined;
+  return {
+    questions,
+    respond: (answers) => {
+      const content: Record<string, EffectAcpSchema.ElicitationContentValue> = {};
+      for (const question of questions) {
+        const { id, multiSelect, allowCustomAnswer } = question;
+        const answer = Object.hasOwn(answers, id) ? answers[id] : undefined;
+        const values = new Set(question.options.map((option) => option.value));
+        if (multiSelect && Array.isArray(answer)) {
+          const selected = [...new Set(answer.filter((value) => values.has(value)))];
+          const other = answer.filter((value) => !values.has(value));
+          if (selected.length > 0) content[id] = selected;
+          if (allowCustomAnswer && other.length > 0) content[`${id}_other`] = other.join("\n");
+        } else if (typeof answer === "string") {
+          if (!multiSelect && values.has(answer)) content[id] = answer;
+          else if (allowCustomAnswer && answer.trim()) content[`${id}_other`] = answer;
+        }
+      }
+      return required.every((id) => Object.hasOwn(content, id))
+        ? { action: "accept", content }
+        : { action: "cancel" };
+    },
+  };
+};
 
 export function makeAntigravityUserInputResponse(
   request: EffectAcpSchema.RequestPermissionRequest,
