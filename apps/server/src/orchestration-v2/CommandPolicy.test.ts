@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -21,6 +22,7 @@ const commandId = CommandId.make("command-policy-test");
 const threadId = ThreadId.make("command-policy-thread");
 const activeRunId = RunId.make("command-policy-active-run");
 const activeAttemptId = RunAttemptId.make("command-policy-active-attempt");
+const activeProviderTurnId = ProviderTurnId.make("command-policy-active-provider-turn");
 const userMessageId = MessageId.make("command-policy-user-message");
 
 const baseCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilitiesV2;
@@ -59,7 +61,8 @@ function dispatchProjection(
     providerTurns:
       sessionCapabilities === undefined
         ? []
-        : [{ runAttemptId: activeAttemptId, status: "running" }],
+        : [{ id: activeProviderTurnId, runAttemptId: activeAttemptId, status: "running" }],
+    runtimeRequests: [],
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
@@ -116,6 +119,34 @@ it("resolves automatic message delivery from authoritative provider capabilities
     ),
     { type: "restart_active", targetRunId: activeRunId },
   );
+});
+
+it("queues Antigravity steers while the active turn waits for an answer", () => {
+  const base = dispatchProjection(baseCapabilities);
+  const projection = {
+    ...base,
+    providerSessions: base.providerSessions.map((session) => ({
+      ...session,
+      driver: "antigravity",
+    })),
+    runtimeRequests: [
+      { status: "pending", kind: "user_input", providerTurnId: activeProviderTurnId },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+  for (const intent of ["auto", "steer"] as const) {
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, intent),
+      { type: "queue_after_active" },
+    );
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(
+        { ...projection, runtimeRequests: [] },
+        { type: "start_immediately" },
+        intent,
+      ),
+      { type: "steer_active", targetRunId: activeRunId },
+    );
+  }
 });
 
 it.each(["preparing", "starting"] as const)(

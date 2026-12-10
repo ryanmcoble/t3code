@@ -102,11 +102,24 @@ export function resolveMessageDispatchIntent(
   if (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) {
     return { type: "queue_after_active" };
   }
+  const session =
+    target === undefined || !isActiveRun(target) ? undefined : providerSession(projection, target);
+  // Antigravity rejects concurrent prompts while a tool is waiting for an answer.
+  if (
+    session?.driver === "antigravity" &&
+    projection.runtimeRequests.some(
+      (request) =>
+        request.status === "pending" &&
+        projection.providerTurns.some(
+          (turn) =>
+            turn.id === request.providerTurnId && turn.runAttemptId === target?.activeAttemptId,
+        ),
+    )
+  ) {
+    return { type: "queue_after_active" };
+  }
   // A provider that can neither steer nor restart its turn takes the message after the turn.
-  const turns =
-    target === undefined || !isActiveRun(target)
-      ? undefined
-      : providerTurnCapabilities(projection, target);
+  const turns = session?.capabilities.turns;
   return turns !== undefined &&
     !turns.supportsActiveSteering &&
     !(turns.supportsInterrupt && turns.supportsSteeringByInterruptRestart) &&
@@ -124,20 +137,15 @@ function isActiveRun(run: OrchestrationV2Run): boolean {
   );
 }
 
-function providerTurnCapabilities(
-  projection: OrchestrationV2ThreadProjection,
-  run: OrchestrationV2Run,
-) {
+function providerSession(projection: OrchestrationV2ThreadProjection, run: OrchestrationV2Run) {
   const providerThread = projection.providerThreads.find(
     (candidate) => candidate.id === run.providerThreadId,
   );
-  const providerSession =
-    providerThread?.providerSessionId == null
-      ? undefined
-      : projection.providerSessions.find(
-          (candidate) => candidate.id === providerThread.providerSessionId,
-        );
-  return providerSession?.capabilities.turns;
+  return providerThread?.providerSessionId == null
+    ? undefined
+    : projection.providerSessions.find(
+        (candidate) => candidate.id === providerThread.providerSessionId,
+      );
 }
 
 function resolveDeliveryIntent(
@@ -167,7 +175,7 @@ function resolveDeliveryIntent(
     return { type: "queue_after_active" };
   }
 
-  const capabilities = providerTurnCapabilities(projection, activeRun);
+  const capabilities = providerSession(projection, activeRun)?.capabilities.turns;
   if (capabilities?.supportsActiveSteering === true) {
     return { type: "steer_active", targetRunId: activeRun.id };
   }

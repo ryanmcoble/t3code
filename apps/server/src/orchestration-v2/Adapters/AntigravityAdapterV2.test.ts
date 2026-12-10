@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
+  type ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -245,6 +246,153 @@ describe("AntigravityAdapterV2 session open", () => {
     }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 });
+
+it.effect("steers a running Antigravity prompt without cancelling its tool", () =>
+  Effect.gen(function* () {
+    const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const crypto = yield* Crypto.Crypto;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-antigravity-steer-" });
+    const requestLog = path.join(cwd, "requests.ndjson");
+    const mockAgentPath = yield* path.fromFileUrl(
+      new URL("../../../scripts/acp-mock-antigravity-steering.ts", import.meta.url),
+    );
+    const instanceId = ProviderInstanceId.make("antigravity-steer-test");
+    const adapter = yield* makeAntigravityAdapterV2({
+      instanceId,
+      selfInvocation: yield* resolveSelfInvocation(),
+      makeRuntime: (input) =>
+        makeAntigravityAcpRuntime({
+          ...input,
+          childProcessSpawner,
+          spawn: {
+            command: process.execPath,
+            args: [mockAgentPath],
+            cwd: input.cwd,
+            env: { T3_ACP_REQUEST_LOG_PATH: requestLog },
+          },
+        }).pipe(Effect.provideService(Crypto.Crypto, crypto)),
+      withProcess: (_stop, task) => task,
+      // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+      defaultModel: Effect.succeed(undefined),
+    });
+    const threadId = ThreadId.make("thread-antigravity-steer");
+    const runId = RunId.make("run-antigravity-steer");
+    const modelSelection = { instanceId, model: "gemini-test-low" };
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd,
+    });
+    const session = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-antigravity-steer"),
+      modelSelection,
+      runtimePolicy,
+    });
+    assert.isTrue(session.providerSession.capabilities.turns.supportsActiveSteering);
+    const providerThread = yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+    const now = yield* DateTime.now;
+    const message = {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: MessageId.make("message-antigravity-original"),
+      text: "Keep the original work running",
+      attachments: [],
+    } as const;
+    yield* session.startTurn({
+      appThread: {
+        createdBy: "user",
+        creationSource: "web",
+        id: threadId,
+        projectId: ProjectId.make("project-antigravity-steer"),
+        title: "Antigravity steering",
+        providerInstanceId: instanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        activeProviderThreadId: providerThread.id,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+      threadId,
+      runId,
+      runOrdinal: 1,
+      providerTurnOrdinal: 1,
+      attemptId: RunAttemptId.make("attempt-antigravity-steer"),
+      rootNodeId: NodeId.make("node-antigravity-steer"),
+      providerThread,
+      message,
+      modelSelection,
+      runtimePolicy,
+    });
+    let providerTurnId: ProviderTurnId | undefined;
+    const isRunningTool = (event: ProviderAdapter.ProviderAdapterV2Event, status: string) =>
+      event.type === "turn_item.updated" &&
+      event.turnItem.nativeItemRef?.nativeId === "foreground-before-steer" &&
+      "status" in event.turnItem &&
+      event.turnItem.status === status;
+    const events = Array.from(
+      yield* session.events.pipe(
+        Stream.tap((event) =>
+          Effect.gen(function* () {
+            if (event.type === "provider_turn.updated") providerTurnId = event.providerTurn.id;
+            if (!isRunningTool(event, "running")) return;
+            if (providerTurnId === undefined) return yield* Effect.die("Missing provider turn");
+            yield* session.steerTurn({
+              threadId,
+              runId,
+              providerThread,
+              providerTurnId,
+              message: {
+                ...message,
+                messageId: MessageId.make("message-antigravity-steer"),
+                text: "Use the new instruction",
+              },
+            });
+          }),
+        ),
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+      ),
+    );
+    assert.isTrue(events.some((event) => isRunningTool(event, "completed")));
+    assert.isTrue(
+      events.some(
+        (event) => event.type === "message.updated" && event.message.text === "Steered response",
+      ),
+    );
+    assert.isDefined(providerTurnId);
+    assert.include(events.at(-1), { type: "turn.terminal", providerTurnId, status: "completed" });
+    const requests = (yield* fileSystem.readFileString(requestLog))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            method?: string;
+            params?: { sessionId?: string; prompt?: Array<{ text?: string }> };
+          },
+      );
+    assert.isFalse(requests.some((request) => request.method === "session/cancel"));
+    const prompts = requests.filter((request) => request.method === "session/prompt");
+    assert.lengthOf(prompts, 2);
+    assert.equal(prompts[0]?.params?.sessionId, prompts[1]?.params?.sessionId);
+    assert.isTrue(
+      prompts[1]?.params?.prompt?.some((part) => part.text === "Use the new instruction"),
+    );
+  }).pipe(Effect.provide(layerSession), Effect.scoped),
+);
 
 describe("AntigravityAdapterV2 client file system", () => {
   it.effect("serves confined reads and leaves edits to the agent's diff tools", () =>

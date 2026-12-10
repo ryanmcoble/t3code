@@ -47,6 +47,17 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly authMethod?: AntigravityAuthMethod;
 }
 
+export function antigravitySteersWithPrompt(
+  initialized: EffectAcpSchema.InitializeResponse,
+): boolean {
+  const version = initialized.agentInfo?.version.trim().replace(/^agy_acp_server_/u, "");
+  return (
+    version !== undefined &&
+    parseSemver(version) !== undefined &&
+    compareSemverVersions(version, "1.5.0") >= 0
+  );
+}
+
 export function antigravityVersionIssue(version: string | undefined): string | undefined {
   const normalized = version?.replace(/^agy_acp_server_/u, "");
   if (normalized && parseSemver(normalized) && compareSemverVersions(normalized, "1.5.1") >= 0)

@@ -315,6 +315,7 @@ export interface AcpAdapterV2Flavor {
   ) => Effect.Effect<void>;
   readonly subagentsIdleOnTurnCompletion?: boolean;
   readonly supportsCompaction?: boolean;
+  readonly steersWithPrompt?: (initialized: EffectAcpSchema.InitializeResponse) => boolean;
   readonly runtimeHarness?: string;
   readonly registerExtensions?: (
     context: AcpAdapterV2ExtensionContext,
@@ -564,6 +565,7 @@ export const AcpProviderCapabilitiesV2 = {
 function negotiatedCapabilities(
   base: OrchestrationV2ProviderCapabilities,
   started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+  steersWithPrompt: boolean,
 ): OrchestrationV2ProviderCapabilities {
   const agent = started.initializeResult.agentCapabilities ?? {};
   const session = agent.sessionCapabilities;
@@ -583,6 +585,10 @@ function negotiatedCapabilities(
       canReadThreadSnapshot: canLoad,
       canForkThread: canFork,
       canForkFromTurn: false,
+    },
+    turns: {
+      ...base.turns,
+      supportsActiveSteering: base.turns.supportsActiveSteering || steersWithPrompt,
     },
     tools: {
       ...base.tools,
@@ -1113,7 +1119,10 @@ interface ActiveAcpTurn {
   promptSettled: boolean;
   promptSettledStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
   workAccepted: boolean;
-  readonly promptWireSettled: Deferred.Deferred<void, never>;
+  promptWireSettled: Deferred.Deferred<void, never>;
+  readonly promptDispatched: Deferred.Deferred<void>;
+  /** Only the latest prompt settles a turn that has been steered. */
+  promptSequence: number;
   backgroundFinalizeGeneration: number;
 }
 
@@ -1642,6 +1651,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         );
         const runtimeCallbackPermit = yield* Semaphore.make(1);
         const runtimeTransitionPermit = yield* Semaphore.make(1);
+        const steerDispatchPermit = yield* Semaphore.make(1);
         const nativeResponseAcknowledgements = yield* Ref.make(
           new Map<
             string,
@@ -6661,7 +6671,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         yield* Ref.set(activeSessionId, started.sessionId);
         yield* setActiveSessionSetup(started);
         rememberTerminalEnvironment(started.sessionId, yield* readMcpContext(input.threadId));
-        const capabilities = negotiatedCapabilities(flavor.capabilities, started);
+        const steersWithPrompt = flavor.steersWithPrompt?.(started.initializeResult) === true;
+        const capabilities = negotiatedCapabilities(flavor.capabilities, started, steersWithPrompt);
         const canLoadSession = started.initializeResult.agentCapabilities?.loadSession === true;
         const canResumeSession =
           started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null;
@@ -7211,50 +7222,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
         });
 
-        const resolvePromptParts = Effect.fnUntraced(function* (
-          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
-          sessionId: string,
+        const buildPromptBlocks = Effect.fnUntraced(function* (
+          text: string,
+          message: ProviderAdapter.ProviderAdapterV2TurnInput["message"],
         ) {
           const prompt: Array<EffectAcpSchema.ContentBlock> = [];
-          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-          const instructionState = {
-            interactionMode: turnInput.runtimePolicy.interactionMode,
-            hasT3Mcp: acpMcpContext(mcpSession, self).servers.length > 0,
-            hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
-          } satisfies T3AcpInstructionState;
-          const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
-          const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
-          const userText =
-            flavor.rewriteUserText === undefined
-              ? turnInput.message.text
-              : yield* flavor
-                  .rewriteUserText(turnInput.message.text, turnInput)
-                  .pipe(
-                    Effect.provideService(
-                      ChildProcessSpawner.ChildProcessSpawner,
-                      childProcessSpawner,
-                    ),
-                  );
-          const messageText = yield* providerMessageTextWithAttachmentPaths({
-            text: userText,
-            attachments: turnInput.message.attachments,
-            resolveAttachmentPath: host.resolveAttachmentPath,
-            resolveExtractedTextPath: host.resolveExtractedTextPath,
-          });
-          const isNativeSlashCommand = userText.trimStart().startsWith("/");
-          const text = t3AcpPromptWithInstructions({
-            prompt: messageText,
-            state: instructionState,
-            ...(previousInstructionState === undefined || compactionMarker !== undefined
-              ? {}
-              : { previousState: previousInstructionState }),
-          });
           if (text.length > 0) {
             prompt.push({ type: "text", text });
           }
-          const imageAttachments = turnInput.message.attachments.filter(
-            isProviderNativeImageAttachment,
-          );
+          const imageAttachments = message.attachments.filter(isProviderNativeImageAttachment);
           if (imageAttachments.length > 0 && !supportsImagePrompts) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver,
@@ -7266,7 +7242,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const blocks = yield* flavor
               .buildPrompt({
                 text,
-                attachments: turnInput.message.attachments,
+                attachments: message.attachments,
                 promptCapabilities: setup?.initializeResult.agentCapabilities?.promptCapabilities,
               })
               .pipe(
@@ -7312,6 +7288,47 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               detail: "ACP turn requires non-empty text or attachments",
             });
           }
+          return prompt;
+        });
+
+        const resolvePromptParts = Effect.fnUntraced(function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          sessionId: string,
+        ) {
+          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const instructionState = {
+            interactionMode: turnInput.runtimePolicy.interactionMode,
+            hasT3Mcp: acpMcpContext(mcpSession, self).servers.length > 0,
+            hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
+          } satisfies T3AcpInstructionState;
+          const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
+          const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+          const userText =
+            flavor.rewriteUserText === undefined
+              ? turnInput.message.text
+              : yield* flavor
+                  .rewriteUserText(turnInput.message.text, turnInput)
+                  .pipe(
+                    Effect.provideService(
+                      ChildProcessSpawner.ChildProcessSpawner,
+                      childProcessSpawner,
+                    ),
+                  );
+          const messageText = yield* providerMessageTextWithAttachmentPaths({
+            text: userText,
+            attachments: turnInput.message.attachments,
+            resolveAttachmentPath: host.resolveAttachmentPath,
+            resolveExtractedTextPath: host.resolveExtractedTextPath,
+          });
+          const isNativeSlashCommand = userText.trimStart().startsWith("/");
+          const text = t3AcpPromptWithInstructions({
+            prompt: messageText,
+            state: instructionState,
+            ...(previousInstructionState === undefined || compactionMarker !== undefined
+              ? {}
+              : { previousState: previousInstructionState }),
+          });
+          const prompt = yield* buildPromptBlocks(text, turnInput.message);
           if (!isNativeSlashCommand) {
             prompt.push({
               type: "text",
@@ -7348,6 +7365,131 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
           return true;
         });
+
+        const followPrompt = (
+          context: ActiveAcpTurn,
+          prompt: Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
+          promptGeneration: number,
+          sequence: number,
+          promptParts?: Effect.Success<ReturnType<typeof resolvePromptParts>> | null,
+        ) => {
+          const isLatest = () => context.promptSequence === sequence;
+          return prompt.pipe(
+            Effect.tap(() =>
+              Ref.update(promptInstructionStates, (current) => {
+                if (promptParts?.instructionState === undefined) return current;
+                const updated = new Map(current);
+                updated.set(context.nativeThreadId, promptParts.instructionState);
+                return updated;
+              }),
+            ),
+            Effect.tap(() =>
+              Ref.update(compactionMarkers, (current) => {
+                if (promptParts?.instructionState === undefined) return current;
+                const observedMarker = promptParts.compactionMarker;
+                if (
+                  observedMarker === undefined ||
+                  current.get(context.nativeThreadId) !== observedMarker
+                )
+                  return current;
+                const updated = new Map(current);
+                updated.delete(context.nativeThreadId);
+                return updated;
+              }),
+            ),
+            // Wire settlement precedes the completion callback's permit request so
+            // settled-soft classification can observe the native return even when
+            // the completion fiber has not yet set promptSettled under the permit.
+            Effect.tap(() =>
+              Effect.suspend(() =>
+                isLatest()
+                  ? Deferred.succeed(context.promptWireSettled, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+              ),
+            ),
+            Effect.flatMap((result) =>
+              runRuntimeCallbackAtGeneration(
+                promptGeneration,
+                Effect.gen(function* () {
+                  if (context.finalized || followsAgentWorkState || !isLatest()) return;
+                  // ACP v2 reports a failed prompt as an idle `error`, not an RPC error.
+                  const idleError = result.stopReason === "error" && !context.interrupted;
+                  const status = idleError
+                    ? "failed"
+                    : result.stopReason === "cancelled"
+                      ? context.interrupted
+                        ? "interrupted"
+                        : "cancelled"
+                      : "completed";
+                  if (flavor.deferFinalizeForBackgroundWork === true && !context.interrupted) {
+                    context.promptSettled = true;
+                    context.promptSettledStatus = status;
+                    for (const [taskId, completion] of context.backgroundCommands) {
+                      if (completion === null) continue;
+                      yield* finishRegisteredBackgroundTool({ taskId, ...completion });
+                    }
+                  }
+                  if (idleError) {
+                    yield* terminalizeOpenForegroundTools(context, "failed");
+                    // Unlike an RPC failure, the agent survives an idle error, so its
+                    // background tools and subagents keep reporting to this run.
+                    yield* finalizeTurn(context, "failed", idleErrorFailure(result.error), {
+                      childTurnsContinue: hasSurvivingBackgroundWork(context),
+                    });
+                    return;
+                  }
+                  if (
+                    flavor.deferFinalizeForBackgroundWork === true &&
+                    !context.interrupted &&
+                    hasDeferredBackgroundWork(context)
+                  ) {
+                    yield* closeTextStreams(context);
+                    yield* (
+                      options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
+                    );
+                    return;
+                  }
+                  yield* finalizeTurn(context, status);
+                }),
+              ).pipe(Effect.asVoid),
+            ),
+            Effect.catchCause((cause) =>
+              runRuntimeCallbackAtGeneration(
+                promptGeneration,
+                Effect.gen(function* () {
+                  if (context.finalized || !isLatest()) return;
+                  const error = Cause.findError(cause);
+                  // Native close rejects prompts cancelled before insertion with -32800.
+                  const interrupted =
+                    context.interrupted ||
+                    (pendingStopCloseTurn === context &&
+                      Result.isSuccess(error) &&
+                      error.success._tag === "AcpRequestError" &&
+                      error.success.code === -32800);
+                  yield* finalizeTurn(
+                    context,
+                    interrupted ? "interrupted" : "failed",
+                    flavor.promptFailure?.(Cause.squash(cause)) ??
+                      makeProviderFailure({
+                        cause: Cause.squash(cause),
+                        class: "provider_error",
+                      }),
+                  ).pipe(
+                    Effect.andThen(
+                      Effect.logWarning("orchestration-v2.acp-prompt-failed", {
+                        driver,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: context.input.providerThread.id,
+                        providerTurnId: context.providerTurnId,
+                        cause,
+                      }),
+                    ),
+                  );
+                }),
+              ).pipe(Effect.asVoid),
+            ),
+          );
+        };
 
         const startTurnUnlocked = Effect.fn("AcpAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
@@ -7440,6 +7582,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const providerTurnId = deriveProviderTurnId(nativeTurnId);
             const completed = yield* Deferred.make<void, never>();
             const promptWireSettled = yield* Deferred.make<void, never>();
+            const promptDispatched = yield* Deferred.make<void>();
             const rememberedContextUsage = (yield* Ref.get(contextUsageBySessionId)).get(
               requestedSessionId,
             );
@@ -7491,6 +7634,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptSettledStatus: null,
               workAccepted: false,
               promptWireSettled,
+              promptDispatched,
+              promptSequence: 0,
               backgroundFinalizeGeneration: 0,
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
@@ -7626,119 +7771,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
               return;
             }
-            const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
-            yield* runtime.prompt({ prompt: promptParts!.prompt }).pipe(
-              Effect.tap(() =>
-                Ref.update(promptInstructionStates, (current) => {
-                  if (promptParts?.instructionState === undefined) return current;
-                  const updated = new Map(current);
-                  updated.set(requestedSessionId, promptParts.instructionState);
-                  return updated;
-                }),
+            const generation = yield* Ref.get(runtimeCallbackGeneration);
+            const sequence = ++context.promptSequence;
+            yield* followPrompt(
+              context,
+              runtime.prompt(
+                { prompt: promptParts!.prompt },
+                steersWithPrompt ? { dispatched: context.promptDispatched } : undefined,
               ),
-              Effect.tap(() =>
-                Ref.update(compactionMarkers, (current) => {
-                  if (promptParts?.instructionState === undefined) return current;
-                  const observedMarker = promptParts.compactionMarker;
-                  if (
-                    observedMarker === undefined ||
-                    current.get(requestedSessionId) !== observedMarker
-                  )
-                    return current;
-                  const updated = new Map(current);
-                  updated.delete(requestedSessionId);
-                  return updated;
-                }),
-              ),
-              // Wire settlement precedes the completion callback's permit request so
-              // settled-soft classification can observe the native return even when
-              // the completion fiber has not yet set promptSettled under the permit.
-              Effect.tap(() =>
-                Deferred.succeed(context.promptWireSettled, undefined).pipe(Effect.asVoid),
-              ),
-              Effect.flatMap((result) =>
-                runRuntimeCallbackAtGeneration(
-                  promptGeneration,
-                  Effect.gen(function* () {
-                    if (context.finalized || followsAgentWorkState) return;
-                    // ACP v2 reports a failed prompt as an idle `error`, not an RPC error.
-                    const idleError = result.stopReason === "error" && !context.interrupted;
-                    const status = idleError
-                      ? "failed"
-                      : result.stopReason === "cancelled"
-                        ? context.interrupted
-                          ? "interrupted"
-                          : "cancelled"
-                        : "completed";
-                    if (flavor.deferFinalizeForBackgroundWork === true && !context.interrupted) {
-                      context.promptSettled = true;
-                      context.promptSettledStatus = status;
-                      for (const [taskId, completion] of context.backgroundCommands) {
-                        if (completion === null) continue;
-                        yield* finishRegisteredBackgroundTool({ taskId, ...completion });
-                      }
-                    }
-                    if (idleError) {
-                      yield* terminalizeOpenForegroundTools(context, "failed");
-                      // Unlike an RPC failure, the agent survives an idle error, so its
-                      // background tools and subagents keep reporting to this run.
-                      yield* finalizeTurn(context, "failed", idleErrorFailure(result.error), {
-                        childTurnsContinue: hasSurvivingBackgroundWork(context),
-                      });
-                      return;
-                    }
-                    if (
-                      flavor.deferFinalizeForBackgroundWork === true &&
-                      !context.interrupted &&
-                      hasDeferredBackgroundWork(context)
-                    ) {
-                      yield* closeTextStreams(context);
-                      yield* (
-                        options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
-                      );
-                      return;
-                    }
-                    yield* finalizeTurn(context, status);
-                  }),
-                ).pipe(Effect.asVoid),
-              ),
-              Effect.catchCause((cause) =>
-                runRuntimeCallbackAtGeneration(
-                  promptGeneration,
-                  Effect.gen(function* () {
-                    if (context.finalized) return;
-                    const error = Cause.findError(cause);
-                    // Native close rejects prompts cancelled before insertion with -32800.
-                    const interrupted =
-                      context.interrupted ||
-                      (pendingStopCloseTurn === context &&
-                        Result.isSuccess(error) &&
-                        error.success._tag === "AcpRequestError" &&
-                        error.success.code === -32800);
-                    yield* finalizeTurn(
-                      context,
-                      interrupted ? "interrupted" : "failed",
-                      flavor.promptFailure?.(Cause.squash(cause)) ??
-                        makeProviderFailure({
-                          cause: Cause.squash(cause),
-                          class: "provider_error",
-                        }),
-                    ).pipe(
-                      Effect.andThen(
-                        Effect.logWarning("orchestration-v2.acp-prompt-failed", {
-                          driver,
-                          providerSessionId: input.providerSessionId,
-                          providerThreadId: turnInput.providerThread.id,
-                          providerTurnId,
-                          cause,
-                        }),
-                      ),
-                    );
-                  }),
-                ).pipe(Effect.asVoid),
-              ),
-              Effect.forkIn(sessionScope),
-            );
+              generation,
+              sequence,
+              promptParts,
+            ).pipe(Effect.forkIn(sessionScope));
           },
           (effect, turnInput) =>
             effect.pipe(
@@ -7760,6 +7804,79 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           return yield* runtimeTransitionPermit.withPermit(startTurnUnlocked(turnInput));
         });
+
+        const steerWithPromptUnlocked = Effect.fn("AcpAdapterV2.steerWithPrompt")(function* (
+          input: ProviderAdapter.ProviderAdapterV2SteerInput,
+        ) {
+          const text = yield* providerMessageTextWithAttachmentPaths({
+            text: input.message.text,
+            attachments: input.message.attachments,
+            resolveAttachmentPath: host.resolveAttachmentPath,
+            resolveExtractedTextPath: host.resolveExtractedTextPath,
+          });
+          const prompt = yield* buildPromptBlocks(text, input.message);
+          const dispatched = yield* Deferred.make<void>();
+          const accepted = yield* runtimeTransitionPermit.withPermit(
+            runtimeCallbackPermit.withPermit(
+              Effect.gen(function* () {
+                const context = yield* Ref.get(activeTurn);
+                if (
+                  context === null ||
+                  context.finalized ||
+                  context.interrupted ||
+                  context.providerTurnId !== input.providerTurnId
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver,
+                    detail: "The provider turn ended before it could be steered",
+                  });
+                }
+                const generation = yield* Ref.get(runtimeCallbackGeneration);
+                const waitsForFirstPrompt = context.promptSequence > 0;
+                const sequence = ++context.promptSequence;
+                context.promptWireSettled = yield* Deferred.make<void>();
+                context.promptSettled = false;
+                context.promptSettledStatus = null;
+                context.backgroundFinalizeGeneration += 1;
+                const pending = Effect.gen(function* () {
+                  if (waitsForFirstPrompt) yield* Deferred.await(context.promptDispatched);
+                  const send = (): Effect.Effect<
+                    EffectAcpSchema.PromptResponse,
+                    EffectAcpErrors.AcpError
+                  > =>
+                    Effect.suspend(() =>
+                      context.finalized ||
+                      context.interrupted ||
+                      context.promptSequence !== sequence
+                        ? Effect.succeed({ stopReason: "cancelled" } as const)
+                        : runtime.prompt({ prompt }, { steer: true, dispatched }).pipe(
+                            Effect.catchIf(
+                              (error) =>
+                                error._tag === "AcpRequestError" &&
+                                /waiting for a permission or question answer|^Agent is already processing/i.test(
+                                  error.errorMessage,
+                                ),
+                              () =>
+                                Effect.sleep("1 second").pipe(Effect.andThen(Effect.suspend(send))),
+                            ),
+                          ),
+                    );
+                  return yield* send();
+                }).pipe(Effect.ensuring(Deferred.succeed(dispatched, undefined)));
+                yield* followPrompt(context, pending, generation, sequence).pipe(
+                  Effect.forkIn(sessionScope),
+                );
+                return context;
+              }),
+            ),
+          );
+          yield* Effect.raceFirst(Deferred.await(dispatched), Deferred.await(accepted.completed));
+          // A continuation run has no first prompt of its own.
+          yield* Deferred.succeed(accepted.promptDispatched, undefined);
+        });
+
+        const steerWithPrompt = (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+          steerDispatchPermit.withPermit(steerWithPromptUnlocked(input));
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
@@ -8010,12 +8127,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
             : {}),
           steerTurn: (turnInput) =>
-            Effect.fail(
-              new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
-                driver,
-                providerThreadId: turnInput.providerThread.id,
-              }),
-            ),
+            steersWithPrompt
+              ? steerWithPrompt(turnInput)
+              : Effect.fail(
+                  new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
+                    driver,
+                    providerThreadId: turnInput.providerThread.id,
+                  }),
+                ),
           interruptTurn: Effect.fn("AcpAdapterV2.interruptTurn")(
             function* (turnInput: ProviderAdapter.ProviderAdapterV2InterruptInput) {
               return yield* Effect.uninterruptibleMask((restore) =>
