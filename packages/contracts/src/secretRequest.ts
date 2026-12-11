@@ -7,7 +7,13 @@ export const SecretRequestAnswerInput = Schema.Struct({
   threadId: ThreadId,
   turnItemId: TurnItemId,
   answer: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("save"), secret: TrimmedNonEmptyString }),
+    Schema.Struct({
+      type: Schema.Literal("save"),
+      secret: TrimmedNonEmptyString,
+      remember: Schema.optionalKey(Schema.Boolean),
+    }),
+    Schema.Struct({ type: Schema.Literal("reuse") }),
+    Schema.Struct({ type: Schema.Literal("forget") }),
     Schema.Struct({ type: Schema.Literal("decline") }),
   ]),
 });
@@ -18,6 +24,8 @@ const SECRET_REQUEST_FAILURE_MESSAGES = {
   not_found: "This secret request no longer exists.",
   already_answered: "This secret request was already answered.",
   agent_stopped: "The agent that asked has stopped, so this secret can't be used.",
+  reusable_unavailable: "No saved credential matches this request for this project and provider.",
+  reusable_file_delivery: "Reusable credentials are only available for private tool delivery.",
   store_failed: "Could not store the secret.",
   record_failed: "Saved the secret, but could not update the request.",
   invalid_ref: "That secretRef is not valid.",

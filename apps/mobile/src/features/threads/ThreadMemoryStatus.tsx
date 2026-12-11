@@ -36,6 +36,11 @@ export function ThreadMemoryStatus({
   const command = useAtomCommand(sharedCapabilities.memoryCommand, { reportFailure: false });
   if (!supported || !allowed) return null;
   const receipt = state.data?.receipt;
+  const setup = state.data?.setup;
+  const learningSetupMissing =
+    setup?.hasCategories &&
+    setup.learningMode !== "manual" &&
+    (!setup.extractorConfigured || !setup.hasCaptureBudget);
   const policy = state.data?.policy ?? { threadId, recall: true, learn: true };
   const disabled = busy || state.isPending || !state.data;
   const change = async (field: "recall" | "learn", value: boolean) => {
@@ -58,9 +63,13 @@ export function ThreadMemoryStatus({
         className="px-4 py-2"
       >
         <Text className="text-xs text-foreground-muted">
-          {receipt
-            ? `Memory: ${receipt.status} · ${receipt.entries.length} entries · ${receipt.estimatedTokens} tokens`
-            : "Memory controls"}
+          {setup?.hasCategories === false
+            ? "Memory: no categories configured"
+            : setup?.recallEnabled === false || !policy.recall
+              ? "Memory: recall disabled"
+              : receipt
+                ? `Memory: ${receipt.status} · ${receipt.entries.length} entries · ${receipt.estimatedTokens} tokens`
+                : "Memory controls"}
         </Text>
       </Pressable>
       {expanded ? (
@@ -77,6 +86,16 @@ export function ThreadMemoryStatus({
             value={policy.learn}
             onValueChange={(value) => void change("learn", value)}
           />
+          {setup?.hasCategories === false ? (
+            <Text className="px-4 text-xs text-foreground-muted">
+              Create or connect a category in the environment's Memory settings.
+            </Text>
+          ) : null}
+          {learningSetupMissing ? (
+            <Text className="px-4 text-xs text-foreground-muted">
+              Learning needs a local extraction model and a daily token budget of at least 8,704.
+            </Text>
+          ) : null}
           {receipt?.categories.map((category) => (
             <Text key={category.id} className="px-4 text-xs text-foreground-muted">
               {category.name} · {category.reason}

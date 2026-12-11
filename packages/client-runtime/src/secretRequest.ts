@@ -64,14 +64,14 @@ export function secretRequestDisplay(
 
 export function secretRequestAnswerInput(
   item: Pick<SecretRequestItem, "id" | "threadId">,
-  answer: { readonly type: "save"; readonly secret: string } | { readonly type: "decline" },
+  answer: SecretRequestAnswerInput["answer"],
 ): SecretRequestAnswerInput | null {
-  if (answer.type === "decline") {
-    return { threadId: item.threadId, turnItemId: item.id, answer: { type: "decline" } };
+  if (answer.type !== "save") {
+    return { threadId: item.threadId, turnItemId: item.id, answer };
   }
   const secret = answer.secret.trim();
   if (secret.length === 0) return null;
-  return { threadId: item.threadId, turnItemId: item.id, answer: { type: "save", secret } };
+  return { threadId: item.threadId, turnItemId: item.id, answer: { ...answer, secret } };
 }
 
 const USER_FACING_FAILURE_TAGS = new Set(["SecretRequestError", "EnvironmentAuthorizationError"]);

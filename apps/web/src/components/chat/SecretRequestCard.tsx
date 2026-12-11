@@ -1,3 +1,4 @@
+import type { SecretRequestAnswerInput } from "@t3tools/contracts";
 import { pipe } from "effect/Function";
 import {
   SECRET_REQUEST_DEFAULT_PLACEHOLDER,
@@ -65,14 +66,14 @@ function PendingSecretRequestForm(props: {
     reportDefect: false,
   });
   const [secret, setSecret] = useState("");
+  const [remember, setRemember] = useState(false);
+  const toolsOnly = item.delivery !== "file";
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Enter and click can both submit before a render.
   const inFlight = useRef(false);
 
-  const send = async (
-    reply: { readonly type: "save"; readonly secret: string } | { readonly type: "decline" },
-  ) => {
+  const send = async (reply: SecretRequestAnswerInput["answer"]) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
     inFlight.current = true;
@@ -93,7 +94,7 @@ function PendingSecretRequestForm(props: {
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void send({ type: "save", secret });
+    void send({ type: "save", secret, ...(toolsOnly && remember ? { remember: true } : {}) });
   };
 
   return (
@@ -140,6 +141,37 @@ function PendingSecretRequestForm(props: {
           Save securely
         </Button>
       </div>
+      {toolsOnly ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={remember}
+              disabled={submitting}
+              onChange={(event) => setRemember(event.currentTarget.checked)}
+            />
+            Remember for matching requests in this project
+          </label>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={submitting}
+            onClick={() => void send({ type: "reuse" })}
+          >
+            Use saved credential
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={submitting}
+            onClick={() => void send({ type: "forget" })}
+          >
+            Forget saved credential
+          </Button>
+        </div>
+      ) : null}
       {error !== null ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}

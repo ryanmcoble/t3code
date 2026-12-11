@@ -648,13 +648,27 @@ it.effect(
         const { DEFAULT_MEMORY_SETTINGS } = yield* Effect.promise(
           () => import("@t3tools/contracts"),
         );
-        yield* memory.command({ operation: "scope-save", scope, expectedRevision: 0 });
+        assert.deepEqual((yield* memory.status(actor.threadId)).setup, {
+          hasCategories: false,
+          recallEnabled: false,
+          learningMode: "manual",
+          extractorConfigured: false,
+          hasCaptureBudget: false,
+        });
+        const secondProvider = ProviderInstanceId.make("claude-personal");
+        yield* memory.command({
+          operation: "scope-save",
+          scope: { ...scope, providerInstanceIds: [provider, secondProvider] },
+          expectedRevision: 0,
+        });
         yield* memory.command({ operation: "write", entry: { ...note, pinned: true } });
         yield* memory.command({
           operation: "settings-save",
           expectedRevision: 0,
           settings: { ...DEFAULT_MEMORY_SETTINGS, revision: 1, recallEnabled: true },
         });
+        assert.equal((yield* memory.status(actor.threadId)).setup?.hasCategories, true);
+        assert.equal((yield* memory.status(actor.threadId)).setup?.recallEnabled, true);
         const context = {
           threadId: actor.threadId,
           projectId: project,
@@ -675,6 +689,18 @@ it.effect(
         yield* memory.acknowledgeRecall("compacted");
         assert.include(
           yield* memory.recall({ ...input, contextKey: "new-session:0", id: "new-session" }),
+          note.content,
+        );
+        assert.include(
+          yield* memory.recall({
+            ...input,
+            id: "different-thread-and-provider",
+            context: {
+              ...context,
+              threadId: ThreadId.make("thread-b"),
+              providerInstanceId: secondProvider,
+            },
+          }),
           note.content,
         );
         yield* memory.forget({ scopeId: scope.id, entryId: note.id }, actor);

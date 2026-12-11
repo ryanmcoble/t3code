@@ -1,3 +1,6 @@
+import { ThreadCollaborationControl } from "./ThreadCollaborationControl";
+import { ThreadHistoryPanel } from "./ThreadHistoryPanel";
+import { ThreadTasksPanel } from "./ThreadTasksPanel";
 import { ThreadContainersPanel } from "./ThreadContainersPanel";
 import type {
   EditorId,
@@ -49,6 +52,7 @@ interface ThreadDetailsPanelProps extends Pick<
   projectId: ProjectId;
   worktreePath: string | null;
   isServerThread: boolean;
+  canOperateThread?: boolean;
   draftId?: DraftId;
   activeProjectName: string | undefined;
   activeProjectScripts: ReadonlyArray<ProjectScript> | undefined;
@@ -81,6 +85,7 @@ interface ThreadDetailsPanelProps extends Pick<
   ) => Promise<ProjectScriptActionResult>;
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
+  onForkWithHistory?: (ids: ReadonlyArray<ThreadId>) => Promise<void>;
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
@@ -235,8 +240,30 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 </ThreadDetailsSection>
               ) : null}
 
+              {density !== "essential" &&
+              props.isServerThread &&
+              props.canOperateThread &&
+              !props.draftId ? (
+                <ThreadCollaborationControl
+                  key={activeThreadRef.threadId}
+                  threadRef={activeThreadRef}
+                />
+              ) : null}
+
               {density === "full" && !props.draftId && visible.servers ? (
                 <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
+              ) : null}
+
+              {density === "full" && !props.draftId ? (
+                <ThreadHistoryPanel
+                  threadRef={activeThreadRef}
+                  projectId={props.projectId}
+                  onFork={props.onForkWithHistory}
+                />
+              ) : null}
+
+              {density !== "essential" && !props.draftId && visible.tasks ? (
+                <ThreadTasksPanel threadRef={activeThreadRef} />
               ) : null}
 
               {density === "full" && visible.containers ? (

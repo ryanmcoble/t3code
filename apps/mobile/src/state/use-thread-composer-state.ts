@@ -1,3 +1,4 @@
+import { addressCouncil, type CouncilRecipient } from "@t3tools/shared/council";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
@@ -491,6 +492,7 @@ export function useThreadComposerState() {
       text: string,
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
+    recipient?: CouncilRecipient,
   ) => {
     if (
       selectedThreadShell &&
@@ -657,7 +659,10 @@ export function useThreadComposerState() {
       threadId: selectedThreadShell.id,
       messageId,
       commandId: CommandId.make(metadata.commandId),
-      text,
+      text: addressCouncil(
+        text || (recipient === "Lead" ? "Review the attachments." : ""),
+        recipient,
+      ),
       attachments,
       context: draft.context,
       modelSelection,

@@ -5,6 +5,7 @@ import {
   EventId,
   NodeId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   PlanId,
   ProjectId,
   ProviderDriverKind,
@@ -17,6 +18,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  type ThreadChecklistItems,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -50,6 +52,12 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for metadata controls"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
+const reviewInstanceId = ProviderInstanceId.make("claude-review");
+const reviewAdapter = {
+  ...adapter,
+  instanceId: reviewInstanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+};
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
@@ -57,7 +65,7 @@ const layerTest = Layer.mergeAll(
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "control-reads" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistry.layerFromAdapters([adapter, reviewAdapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
 );
@@ -904,7 +912,371 @@ it.effect("settles only the stopped run's background work, once", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps delegated child pull-request links independent of the parent", () =>
+it.effect("rejects stale and duplicate checklist updates", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:checklist");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-checklist-thread"),
+      threadId,
+      projectId: ProjectId.make("project:checklist"),
+      title: "Checklist",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const task = { id: "test", text: "Run tests", status: "pending" as const };
+    const save = (id: string, expectedRevision: number, items: typeof ThreadChecklistItems.Type) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(id),
+        threadId,
+        checklist: { expectedRevision, items },
+      });
+    yield* save("init-checklist", 0, [task]);
+    assert.isTrue(Result.isFailure(yield* save("stale-checklist", 0, []).pipe(Effect.result)));
+    assert.isTrue(
+      Result.isFailure(yield* save("duplicate-checklist", 1, [task, task]).pipe(Effect.result)),
+    );
+    assert.deepEqual((yield* projections.getThread(threadId)).checklist, {
+      revision: 1,
+      items: [task],
+    });
+    const done = { ...task, status: "completed" as const };
+    yield* save("complete-checklist", 1, [done]);
+    assert.deepEqual((yield* projections.getThread(threadId)).checklist, {
+      revision: 2,
+      items: [done],
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("starts one checklist follow-up and pauses when that run makes no progress", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:continue-checklist");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-continue-checklist"),
+      threadId,
+      projectId: ProjectId.make("project:checklist"),
+      title: "Checklist",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("arm-checklist"),
+      threadId,
+      continueChecklist: true,
+      checklist: {
+        expectedRevision: 0,
+        items: [{ id: "remaining", text: "Finish the work", status: "pending" }],
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("dispatch-checklist-origin"),
+      threadId,
+      messageId: MessageId.make("message:checklist-origin"),
+      text: "Start the work",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const complete = (run: OrchestrationV2Run) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:checklist-complete:${run.id}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        // Use the reactor's command identity so delivery, even if already processed, stays idempotent.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:checklist-continuation:${run.id}`),
+          messageId: MessageId.make(`message:checklist-continuation:${run.id}`),
+          threadId,
+          text: "",
+          checklistContinuationOfRunId: run.id,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "system",
+          creationSource: "server",
+        });
+      });
+    const first = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    yield* complete(first);
+    const afterFirst = yield* projections.getThreadRecords(threadId, ["runs", "messages"]);
+    assert.lengthOf(afterFirst.runs, 2);
+    assert.include(afterFirst.messages.at(-1)?.text, "Finish the work");
+    assert.equal(afterFirst.thread.checklistContinuation?.remaining, 1);
+    yield* complete(afterFirst.runs[1]!);
+    const afterSecond = yield* projections.getThreadRecords(threadId, ["runs"]);
+    assert.lengthOf(afterSecond.runs, 2);
+    assert.isNull(afterSecond.thread.checklistContinuation);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("carries a pinned second source into the first fork turn", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectId = ProjectId.make("project:history-import");
+    const now = yield* DateTime.now;
+    const makeSource = (name: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:history:${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create-history:${name}`),
+          threadId,
+          projectId,
+          title: name,
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send-history:${name}`),
+          messageId: MessageId.make(`message-history:${name}`),
+          threadId,
+          text: `Decision in ${name}`,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:history:${name}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        return { threadId, runId: run.id };
+      });
+    const primary = yield* makeSource("primary");
+    const additional = yield* makeSource("additional");
+    const targetThreadId = ThreadId.make("thread:history:target");
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-history"),
+      sourceThreadId: primary.threadId,
+      targetThreadId,
+      sourcePoint: { type: "run", runId: primary.runId },
+      additionalHistoryThreadIds: [additional.threadId],
+      createdBy: "user",
+      creationSource: "web",
+    });
+    assert.deepEqual((yield* projections.getThread(targetThreadId)).importedHistorySources, [
+      additional,
+    ]);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-history:target"),
+      messageId: MessageId.make("message-history:target"),
+      threadId: targetThreadId,
+      text: "Use both decisions",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const projection = yield* projections.getThreadProjection(targetThreadId);
+    assert.includeMembers(
+      projection.contextHandoffs.flatMap(
+        (handoff) => handoff.history?.messages.map((message) => message.text) ?? [],
+      ),
+      ["Decision in primary", "Decision in additional"],
+    );
+    const reviewThreadId = ThreadId.make("thread:history:second-opinion");
+    const reviewModel = { instanceId: reviewInstanceId, model: "second-opinion-model" };
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-for-second-opinion"),
+      sourceThreadId: primary.threadId,
+      targetThreadId: reviewThreadId,
+      sourcePoint: { type: "run", runId: primary.runId },
+      secondOpinionModel: reviewModel,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const review = yield* projections.getThreadProjection(reviewThreadId);
+    assert.equal(review.thread.runtimeMode, "approval-required");
+    assert.equal(review.runs.length, 1);
+    assert.deepEqual(review.runs[0]?.modelSelection, reviewModel);
+    assert.include(review.messages.at(-1)?.text, "second opinion");
+    assert.equal((yield* projections.getThreadRecords(primary.threadId, ["runs"])).runs.length, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("persists Council peers, routes mentions, and cross-checks completed answers", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:council");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-council"),
+      threadId,
+      projectId: ProjectId.make("project:council"),
+      title: "Council",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("configure-council"),
+      threadId,
+      collaboration: { mode: "council", model: { instanceId: reviewInstanceId, model: "review" } },
+    });
+    const setup = (yield* projections.getThread(threadId)).collaboration;
+    assert.isTrue(setup?.mode === "council");
+    if (setup?.mode !== "council") return;
+    const send = (text: string, label: string) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`send-council:${label}`),
+        threadId,
+        messageId: MessageId.make(`message:council:${label}`),
+        text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    const earlyCheck = yield* send("/cross-check", "early-check").pipe(Effect.flip);
+    assert.equal(earlyCheck._tag, "OrchestratorDispatchError");
+    yield* send("Research this", "both");
+    yield* send("Research this", "both");
+    for (const [answerThreadId, answer] of [
+      [threadId, "The lead found a dependency."],
+      [setup.peerThreadId, "The peer found a test gap."],
+    ] as const) {
+      const records = yield* projections.getThreadRecords(answerThreadId, ["runs"]);
+      const run = records.runs[0]!;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:council-answer:${answerThreadId}`),
+            type: "message.updated",
+            threadId: answerThreadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: MessageId.make(`message:council-answer:${answerThreadId}`),
+              threadId: answerThreadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              role: "assistant",
+              text: answer,
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+              createdBy: "agent",
+              creationSource: "provider",
+            },
+          },
+          {
+            id: EventId.make(`event:council-complete:${answerThreadId}`),
+            type: "run.updated",
+            threadId: answerThreadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", completedAt: now },
+          },
+        ],
+      });
+    }
+    const stale = yield* orchestrator
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("stale-comparison"),
+        threadId,
+        messageId: MessageId.make("council-compare:previous"),
+        text: "/cross-check",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "mobile",
+      })
+      .pipe(Effect.flip);
+    assert.equal(stale._tag, "OrchestratorDispatchError");
+    yield* send("/cross-check", "cross-check");
+    const duplicate = yield* send("/cross-check", "another-check").pipe(Effect.flip);
+    assert.equal(duplicate._tag, "OrchestratorDispatchError");
+    yield* send("@peer Look at the tests", "peer");
+    yield* send("@lead Look at the docs", "lead");
+    const lead = yield* projections.getThreadRecords(threadId, ["messages", "runs", "turnItems"]);
+    const peer = yield* projections.getThreadRecords(setup.peerThreadId, ["messages", "runs"]);
+    assert.isTrue(
+      lead.turnItems.some(
+        (item) =>
+          item.type === "user_message" &&
+          item.messageId === "message:council:peer" &&
+          item.runId === null,
+      ),
+    );
+    assert.equal(peer.runs[0]?.userMessageId, "council-reply:message:council:both");
+    assert.equal(peer.runs[1]?.userMessageId, "council-check:message:council:cross-check");
+    assert.lengthOf(lead.runs, 3);
+    assert.lengthOf(peer.runs, 3);
+    assert.includeMembers(
+      lead.messages.map((item) => item.text),
+      ["Research this", "Look at the docs", "@peer Look at the tests"],
+    );
+    assert.isTrue(peer.messages.some((item) => item.text.endsWith("Look at the tests")));
+    assert.isTrue(lead.messages.some((item) => item.text.endsWith("The peer found a test gap.")));
+    assert.isTrue(peer.messages.some((item) => item.text.endsWith("The lead found a dependency.")));
+    assert.isTrue(peer.runs.every((run) => run.providerInstanceId === reviewInstanceId));
+    assert.equal(peer.thread.runtimeMode, "approval-required");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("enforces the orchestration worker and keeps its pull-request links independent", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -935,6 +1307,10 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
       commandId: CommandId.make("link-parent-pr"),
       threadId: parentThreadId,
       linkedPullRequest: parentPullRequest,
+      collaboration: {
+        mode: "orchestration",
+        model: { instanceId: reviewInstanceId, model: "review" },
+      },
     });
     yield* orchestrator.dispatch({
       type: "message.dispatch",
@@ -949,22 +1325,28 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
     });
     const parent = yield* projections.getThreadProjection(parentThreadId);
     const parentRun = parent.runs[0]!;
-    yield* orchestrator.dispatch({
+    const request = {
       type: "delegated_task.request",
       commandId: CommandId.make("delegate-parent-pr"),
       parentThreadId,
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId!,
       task: "Review the changes",
-      modelSelection,
+      modelSelection: { instanceId: reviewInstanceId, model: "review" },
       runtimeMode: "full-access",
       interactionMode: "default",
       createdBy: "agent",
       creationSource: "mcp",
-    });
+    } as const;
+    const wrongWorker = yield* orchestrator
+      .dispatch({ ...request, commandId: CommandId.make("reject-wrong-worker"), modelSelection })
+      .pipe(Effect.flip);
+    assert.equal(wrongWorker._tag, "OrchestratorDispatchError");
+    yield* orchestrator.dispatch(request);
     const updatedParent = yield* projections.getThreadProjection(parentThreadId);
     const childThreadId = updatedParent.subagents[0]!.childThreadId!;
     const child = yield* projections.getThreadProjection(childThreadId);
+    assert.deepEqual(child.runs[0]?.modelSelection, request.modelSelection);
     assert.isNull(child.thread.linkedPullRequest);
     assert.deepEqual(child.thread.pullRequests, []);
     assert.equal(child.thread.branch, parent.thread.branch);

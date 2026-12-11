@@ -81,6 +81,12 @@ const make = Effect.gen(function* () {
     yield* store.getOrCreateRandom("secret-request-salt", 32).pipe(Effect.orDie),
   ).toString("hex");
 
+  const answerLock = yield* Semaphore.make(1);
+  const reusableName = (scope: ReadonlyArray<string>) =>
+    `reusable-credential-${NodeCrypto.createHmac("sha256", salt)
+      .update(scope.map((part) => `${part.length}:${part}`).join(""))
+      .digest("hex")}`;
+
   const answer: SecretRequests["Service"]["answer"] = Effect.fn("SecretRequests.answer")(
     function* (input) {
       yield* Effect.annotateCurrentSpan({
@@ -104,12 +110,44 @@ const make = Effect.gen(function* () {
       if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
         return yield* new SecretRequestError({ reason: "agent_stopped" });
       }
-      // Create before recording so racing answers cannot overwrite values or show saved before storage.
-      // Existing values on pending cards finish earlier saves whose recording failed.
-      if (input.answer.type === "save") {
+      const reusable = reusableName([
+        records.thread.projectId,
+        run.providerInstanceId,
+        item.label,
+        item.reason,
+      ]);
+      const fileDelivery = item.delivery === "file";
+      if (
+        fileDelivery &&
+        (input.answer.type === "reuse" ||
+          input.answer.type === "forget" ||
+          (input.answer.type === "save" && input.answer.remember))
+      ) {
+        return yield* new SecretRequestError({ reason: "reusable_file_delivery" });
+      }
+      const storeFailure = (cause: unknown) =>
+        new SecretRequestError({ reason: "store_failed", cause });
+      if (input.answer.type === "forget") {
+        yield* store.remove(reusable).pipe(Effect.mapError(storeFailure));
+        return;
+      }
+      const value =
+        input.answer.type === "save"
+          ? input.answer.secret
+          : input.answer.type === "reuse"
+            ? yield* store.get(reusable).pipe(
+                Effect.mapError(storeFailure),
+                Effect.flatMap((stored) =>
+                  Option.isSome(stored)
+                    ? Effect.succeed(new TextDecoder().decode(stored.value))
+                    : Effect.fail(new SecretRequestError({ reason: "reusable_unavailable" })),
+                ),
+              )
+            : null;
+      if (value !== null) {
         const encoded = yield* encodeStored({
           projectId: records.thread.projectId,
-          value: input.answer.secret,
+          value,
           savedAt: yield* Clock.currentTimeMillis,
         }).pipe(Effect.orDie);
         yield* store
@@ -119,12 +157,10 @@ const make = Effect.gen(function* () {
           )
           .pipe(
             Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void),
-            Effect.mapError(
-              (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
-            ),
+            Effect.mapError(storeFailure),
           );
       }
-      const secretStatus = input.answer.type === "save" ? "saved" : "declined";
+      const secretStatus = value === null ? "declined" : "saved";
       yield* threadManagement
         .dispatch({
           type: "secret_request.record",
@@ -143,12 +179,12 @@ const make = Effect.gen(function* () {
           Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })),
           // Clear failed saves so the pending card can be answered again.
           Effect.tapError(() =>
-            input.answer.type === "save"
+            value !== null
               ? pipe(refFor(salt, input.threadId, item.id), storeName, removeLogged)
               : Effect.void,
           ),
         );
-      if (input.answer.type !== "save") return;
+      if (value === null) return;
       // The wait may have closed the card; delete unrecorded answers because no one receives their refs.
       const recorded = yield* threadManagement
         .getThreadRecords(input.threadId, ["turnItems"], {
@@ -163,7 +199,13 @@ const make = Effect.gen(function* () {
         yield* pipe(refFor(salt, input.threadId, item.id), storeName, removeLogged);
         return yield* new SecretRequestError({ reason: "agent_stopped" });
       }
+      if (input.answer.type === "save" && input.answer.remember) {
+        yield* store
+          .set(reusable, new TextEncoder().encode(value))
+          .pipe(Effect.mapError(storeFailure));
+      }
     },
+    (effect) => effect.pipe(answerLock.withPermits(1)),
   );
 
   const savedRef: SecretRequests["Service"]["savedRef"] = Effect.fn("SecretRequests.savedRef")(

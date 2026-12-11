@@ -19,6 +19,8 @@ import {
   RunId,
   NonNegativeInt,
   ProjectId,
+  ThreadChecklistItems,
+  ThreadHistorySourceIds,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Schema from "effect/Schema";
@@ -165,12 +167,13 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
+    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; optionally include additionalHistoryThreadIds from the same project. No turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     sourcePoint: Schema.optional(OrchestrationV2ThreadForkSourcePoint),
+    additionalHistoryThreadIds: Schema.optionalKey(ThreadHistorySourceIds),
     targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
   }),
@@ -237,7 +240,19 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const ThreadChecklistTool = Tool.make("t3_thread_checklist", {
+  ...commandTool,
+  description:
+    "Read or update the current T3 thread's durable checklist. Omit items to read. To save, send the full list with its current expectedRevision (0 for a new list). Keep item IDs stable. Use blocked with a note when work needs user input. Update progress as tasks finish.",
+  parameters: Schema.Struct({
+    expectedRevision: Schema.optionalKey(NonNegativeInt),
+    items: Schema.optionalKey(ThreadChecklistItems),
+  }),
+  success: Schema.Struct({ revision: NonNegativeInt, items: ThreadChecklistItems }),
+}).annotate(Tool.Destructive, true);
+
 export const ThreadToolkit = Toolkit.make(
+  ThreadChecklistTool,
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,

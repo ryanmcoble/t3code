@@ -7,6 +7,7 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type MessageId,
+  type ModelSelection,
   type ScopedThreadRef,
   type ThreadId,
   type RunId,
@@ -174,6 +175,8 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const onForkFromRun = async (input: {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
+    readonly additionalHistoryThreadIds?: ReadonlyArray<ThreadId>;
+    readonly secondOpinionModel?: ModelSelection;
   }) => {
     if (!activeThread || activeEnvironmentUnavailable) return;
     const targetThreadId = newThreadId();
@@ -184,7 +187,15 @@ export function useTimelineRewind(input: TimelineRewindInput) {
         sourceThreadId: input.sourceThreadId,
         targetThreadId,
         runId: input.runId,
-        title: `${activeThread.title} fork`,
+        ...(input.additionalHistoryThreadIds === undefined
+          ? {}
+          : { additionalHistoryThreadIds: input.additionalHistoryThreadIds }),
+        ...(input.secondOpinionModel === undefined
+          ? {}
+          : { secondOpinionModel: input.secondOpinionModel }),
+        title: input.secondOpinionModel
+          ? `Second opinion · ${activeThread.title}`
+          : `${activeThread.title} fork`,
       },
     });
     if (result._tag === "Failure") {

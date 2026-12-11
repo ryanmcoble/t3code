@@ -43,14 +43,14 @@ function Card({
   inline,
   fixture,
   rows = 1,
-  expandedContainers = false,
+  expandedList,
 }: {
   threadRef: ScopedThreadRef;
   inline: boolean;
   fixture: ReturnType<typeof setup>;
   /** Rows of 100px shown at full density. Compact always takes 50px. */
   rows?: number;
-  expandedContainers?: boolean;
+  expandedList?: "container" | "task" | "collaboration";
 }) {
   return (
     // The web root renders in StrictMode, which re-runs ref callbacks on every mount.
@@ -79,10 +79,22 @@ function Card({
               <p style={{ height: density === "full" ? rows * 100 : 50 }}>
                 Details for {threadRef.threadId}
               </p>
-              {expandedContainers && density === "full" ? (
-                <div data-thread-details-container-list style={{ height: 1200 }}>
-                  Expanded container inventory
-                </div>
+              {expandedList && density === "full" ? (
+                <details open>
+                  <summary>{expandedList}</summary>
+                  <div
+                    data-thread-details-container-list={
+                      expandedList === "container" ? "" : undefined
+                    }
+                    data-thread-collaboration-settings={
+                      expandedList === "collaboration" ? "" : undefined
+                    }
+                    data-thread-details-task-list={expandedList === "task" ? "" : undefined}
+                    style={{ height: 1200 }}
+                  >
+                    Expanded {expandedList} list
+                  </div>
+                </details>
               ) : null}
             </>
           )}
@@ -168,12 +180,15 @@ it("returns to full density when hidden items make the content fit", async () =>
   await expect.element(card).toHaveAttribute("data-density", "full");
 });
 
-it("keeps expanded containers available instead of hiding them through compact density", async () => {
-  using fixture = setup();
-  await using _screen = await render(
-    <Card threadRef={threadB} inline fixture={fixture} expandedContainers />,
-  );
-  const card = page.getByRole("region", { name: "Thread details" });
-  await expect.element(card).toHaveAttribute("data-density", "full");
-  await expect.element(page.getByText("Expanded container inventory")).toBeInTheDocument();
-});
+it.each(["container", "task", "collaboration"] as const)(
+  "keeps an expanded %s list available",
+  async (kind) => {
+    using fixture = setup();
+    await using _screen = await render(
+      <Card threadRef={threadB} inline fixture={fixture} expandedList={kind} />,
+    );
+    const card = page.getByRole("region", { name: "Thread details" });
+    await expect.element(card).toHaveAttribute("data-density", "full");
+    await expect.element(page.getByText(`Expanded ${kind} list`)).toBeInTheDocument();
+  },
+);

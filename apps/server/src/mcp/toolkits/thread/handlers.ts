@@ -91,6 +91,29 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+  t3_thread_checklist: McpToolAccess.either(
+    (input) => input.items === undefined,
+    McpToolAccess.reads(() =>
+      Effect.gen(function* () {
+        const { projection } = yield* readThread(undefined);
+        return projection.thread.checklist ?? { revision: 0, items: [] };
+      }),
+    ),
+    McpToolAccess.writesThreads(
+      () => [undefined],
+      (input) =>
+        Effect.gen(function* () {
+          const items = yield* required(input.items, "items");
+          const expectedRevision = yield* required(input.expectedRevision, "expectedRevision");
+          yield* dispatch(undefined, (common) => ({
+            ...common,
+            type: "thread.metadata.update",
+            checklist: { items, expectedRevision },
+          }));
+          return { revision: expectedRevision + 1, items };
+        }),
+    ),
+  ),
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
@@ -152,7 +175,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
     McpToolAccess.writesThreads(
-      (input) => [input.threadId, input.targetThreadId],
+      (input) => [
+        input.threadId,
+        input.targetThreadId,
+        ...(input.additionalHistoryThreadIds ?? []),
+      ],
       (input) =>
         Effect.gen(function* () {
           const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
@@ -183,6 +210,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               targetThreadId,
               sourcePoint,
               ...(input.title === undefined ? {} : { title: input.title }),
+              ...(input.additionalHistoryThreadIds === undefined
+                ? {}
+                : { additionalHistoryThreadIds: input.additionalHistoryThreadIds }),
               createdBy: "agent",
               creationSource: "mcp",
             })

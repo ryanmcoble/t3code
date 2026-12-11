@@ -61,6 +61,7 @@ export interface ContextHandoffServiceV2Shape {
     readonly toProviderInstanceId: ProviderInstanceId;
     readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
     readonly deltaItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly historyImportCount?: number;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   readonly prepareProviderHandoff: (input: {
@@ -276,6 +277,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         readonly toProviderInstanceId: ProviderInstanceId;
         readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
         readonly deltaItems: ReadonlyArray<OrchestrationV2TurnItem>;
+        readonly historyImportCount?: number;
         readonly createdAt: DateTime.Utc;
       }) {
         const handoffId = yield* idAllocator.allocate
@@ -307,7 +309,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             return message === null ? [] : [message];
           }),
           coverage,
-          budget: tokenCap,
+          budget:
+            input.historyImportCount === undefined
+              ? tokenCap
+              : Math.floor(tokenCap / input.historyImportCount),
         });
         return {
           id: handoffId,
@@ -317,7 +322,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
           toProviderThreadId: input.toProviderThreadId,
           coveredRunOrdinals: input.coveredRunOrdinals,
-          strategy: "fork_delta_summary",
+          strategy:
+            input.historyImportCount === undefined ? "fork_delta_summary" : "manual_context",
           status: "ready",
           summaryMessageId: null,
           summaryText: makeForkDeltaSummary(input),

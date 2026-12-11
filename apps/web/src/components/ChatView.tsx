@@ -1,3 +1,5 @@
+import type { CouncilRecipient } from "@t3tools/shared/council";
+import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { ThreadMemoryStatus } from "./ThreadMemoryStatus";
 import { useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
@@ -1503,7 +1505,7 @@ export default function ChatView(props: ChatViewProps) {
     blobPreviews: optimisticBlobPreviews,
     setOptimisticUserMessages: setHeldOptimisticUserMessages,
   });
-  const anchoredTimelineMessages = feedbackSubmissions.flatMap((submission) =>
+  const anchoredTimelineMessages: ChatMessage[] = feedbackSubmissions.flatMap((submission) =>
     submission.status === "interrupted"
       ? []
       : [
@@ -2757,6 +2759,7 @@ export default function ChatView(props: ChatViewProps) {
       composerDraftTarget,
       setThreadError,
     });
+  const historyForkRun = serverProjection ? resolveLatestMergeBackRun(serverProjection) : null;
   const onCompactContext = () => {
     if (compactDisabled) return;
     void sendStandaloneCommand("/compact", "Failed to compact context.");
@@ -2828,7 +2831,21 @@ export default function ChatView(props: ChatViewProps) {
     activeEnvironmentUnavailable,
     defaultRuntimeMode,
   });
+  const collaboration = serverProjection?.thread.collaboration;
+  const councilKey =
+    collaboration?.mode === "council" && canOperateThread ? collaboration.peerThreadId : null;
+  const [address, setAddress] = useState<{ key: ThreadId | null; recipient: CouncilRecipient }>({
+    key: councilKey,
+    recipient: "Both",
+  });
+  if (address.key !== councilKey) setAddress({ key: councilKey, recipient: "Both" });
   const { onSend } = useComposerSend({
+    ...(councilKey
+      ? {
+          recipient: address.recipient,
+          resetRecipient: () => setAddress({ key: councilKey, recipient: "Both" }),
+        }
+      : {}),
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
@@ -3502,6 +3519,13 @@ export default function ChatView(props: ChatViewProps) {
                           ) : null}
                           {!composerMounted ? null : (
                             <ChatComposer
+                              {...(councilKey
+                                ? {
+                                    councilRecipient: address.recipient,
+                                    onRecipientChange: (recipient: CouncilRecipient) =>
+                                      setAddress({ key: councilKey, recipient }),
+                                  }
+                                : {})}
                               canOperateThread={canOperateThread}
                               reportedModelSelection={reportedModelSelection}
                               multipleModelSelections={multipleModelSelections}
@@ -3759,6 +3783,17 @@ export default function ChatView(props: ChatViewProps) {
             />
 
             <ThreadDetailsPanel
+              canOperateThread={canOperateThread}
+              {...(historyForkRun === null
+                ? {}
+                : {
+                    onForkWithHistory: (additionalHistoryThreadIds: ReadonlyArray<ThreadId>) =>
+                      onForkFromRunStable({
+                        sourceThreadId: activeThread.id,
+                        runId: historyForkRun.id,
+                        additionalHistoryThreadIds,
+                      }),
+                  })}
               anchor={threadPanelPopoverAnchorRef}
               handle={threadPanelPopoverHandle}
               forceNewWorktree={multipleModelSelections !== null}

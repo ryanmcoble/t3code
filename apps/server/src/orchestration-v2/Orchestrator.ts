@@ -1,3 +1,8 @@
+import {
+  comparableCouncilPair,
+  councilComparisonId,
+  councilPeerMessageId,
+} from "@t3tools/shared/council";
 import type {
   GuestShareId,
   OrchestrationV2SearchThreadInput,
@@ -36,6 +41,7 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
   type OrchestrationV2AppThread,
+  ThreadChecklistItems,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ContextSourcePoint,
   type OrchestrationV2ContextTransfer,
@@ -636,6 +642,12 @@ function mayStartSubagentFollowup(
   if (command.notification !== undefined) return command.notification.source.kind !== "monitor";
   return command.createdBy === "user" || command.creationSource === "mcp";
 }
+
+const encodeChecklistContinuation = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ completed: Schema.Array(Schema.String), remaining: ThreadChecklistItems }),
+  ),
+);
 
 function isBlockingRun(run: OrchestrationV2Run): boolean {
   return (
@@ -3033,6 +3045,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} branch changed before the metadata update could be applied.`,
       });
     }
+    if (command.type === "thread.metadata.update" && command.checklist) {
+      const { expectedRevision, items } = command.checklist;
+      if (
+        expectedRevision !== (thread.checklist?.revision ?? 0) ||
+        new Set(items.map((item) => item.id)).size !== items.length
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Provide the current checklist revision and unique item IDs.",
+        });
+      }
+    }
     if (command.type === "thread.metadata.update" && command.expectedEmpty === true) {
       const records = yield* projectionStore
         .getThreadRecords(command.threadId, ["runs"])
@@ -3344,6 +3369,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let collaboration = thread.collaboration;
+    if (command.type === "thread.metadata.update" && command.collaboration !== undefined) {
+      const selection = command.collaboration;
+      const records = yield* projectionStore
+        .getThreadRecords(thread.id, ["runs"])
+        .pipe(mapDispatchError(command));
+      if (records.runs.some((run) => isBlockingRun(run) || run.status === "queued")) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Finish or stop the current work before changing collaboration mode.",
+        });
+      }
+      collaboration =
+        selection?.mode === "orchestration"
+          ? { mode: "orchestration", model: selection.model }
+          : null;
+      if (selection?.mode === "council") {
+        const peerThreadId = ThreadId.make(`council-peer:${command.commandId}`);
+        const source = latestStableRun(records);
+        yield* dispatchThreadCreate(
+          {
+            type: "thread.create",
+            commandId: command.commandId,
+            threadId: peerThreadId,
+            projectId: thread.projectId,
+            title: `Council peer · ${thread.title}`,
+            modelSelection: selection.model,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: thread.branch,
+            worktreePath: thread.worktreePath,
+            createdBy: "user",
+            creationSource: "server",
+          },
+          events,
+        );
+        if (source !== null) {
+          const peer = yield* getProjectionWithPendingEvents(peerThreadId, events);
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "thread.metadata-updated",
+            threadId: peerThreadId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...peer.thread,
+              importedHistorySources: [{ threadId: thread.id, runId: source.id }],
+            },
+          });
+        }
+        collaboration = { mode: "council", model: selection.model, peerThreadId };
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -3492,6 +3572,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             ...(command.title === undefined ? {} : { title: command.title }),
+            ...(command.collaboration === undefined
+              ? {}
+              : { collaboration: collaboration ?? null }),
+            ...(command.continueChecklist === undefined
+              ? {}
+              : {
+                  checklistContinuation: command.continueChecklist
+                    ? { remaining: 2, previousCompleted: null }
+                    : null,
+                }),
+            ...(command.checklist === undefined
+              ? {}
+              : {
+                  checklist: {
+                    revision: command.checklist.expectedRevision + 1,
+                    items: command.checklist.items,
+                  },
+                }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
             limitRecovery?.snooze === true &&
@@ -4267,12 +4365,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       })
       .pipe(mapDispatchError(command));
 
+    const importedHistorySources = yield* Effect.forEach(
+      [...new Set(command.additionalHistoryThreadIds ?? [])],
+      (threadId) =>
+        Effect.gen(function* () {
+          const source = yield* projectionStore
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(mapDispatchError(command));
+          yield* refuseAboveDispatchModeLimit(command, threadId, source.thread);
+          const run = source.runs
+            .filter((candidate) => isForkableSourceRunStatus(candidate.status))
+            .reduce<OrchestrationV2Run | undefined>(
+              (latest, candidate) =>
+                !latest || latest.ordinal < candidate.ordinal ? candidate : latest,
+              undefined,
+            );
+          if (
+            threadId === command.sourceThreadId ||
+            source.thread.deletedAt !== null ||
+            source.thread.projectId !== targetThread.projectId ||
+            !run
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause:
+                "Each additional history source must be a different thread with saved work in the same project.",
+            });
+          }
+          return { threadId, runId: run.id };
+        }),
+    );
     yield* emitEvent({
       type: "thread.created",
       threadId: command.targetThreadId,
       providerInstanceId: targetThread.providerInstanceId,
       occurredAt: now,
-      payload: targetThread,
+      payload: {
+        ...targetThread,
+        ...(command.secondOpinionModel === undefined
+          ? {}
+          : { runtimeMode: "approval-required" as const }),
+        ...(importedHistorySources.length ? { importedHistorySources } : {}),
+      },
     });
     yield* emitEvent({
       type: "context-transfer.created",
@@ -5152,6 +5287,81 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     let projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+    if (command.checklistContinuationOfRunId !== undefined) {
+      const thread = projection.thread;
+      const source = latestExecutedRun(projection.runs);
+      const continuation = thread.checklistContinuation;
+      if (!continuation || source?.id !== command.checklistContinuationOfRunId) return;
+      const items = thread.checklist?.items ?? [];
+      const completed = items.filter((item) => item.status === "completed");
+      const actionable = items.filter(
+        (item) => item.status === "pending" || item.status === "running",
+      );
+      const providerThread = projection.providerThreads.find(
+        (candidate) => candidate.id === thread.activeProviderThreadId,
+      );
+      const sourceMessage = projection.messages.find(
+        (message) => message.id === source.userMessageId,
+      );
+      const shouldContinue =
+        source.status === "completed" &&
+        sourceMessage !== undefined &&
+        !isNativeMaintenanceCommand(sourceMessage) &&
+        parseGoalCommand(sourceMessage) === null &&
+        command.createdBy === "system" &&
+        command.creationSource === "server" &&
+        command.dispatchMode.type === "start_immediately" &&
+        command.attachments.length === 0 &&
+        source.providerInstanceId === thread.providerInstanceId &&
+        thread.lineage.relationshipToParent !== "subagent" &&
+        !thread.archivedAt &&
+        !thread.deletedAt &&
+        !thread.snoozedUntil &&
+        thread.settledOverride !== "settled" &&
+        thread.interactionMode !== "plan" &&
+        actionable.length > 0 &&
+        !items.some((item) => item.status === "blocked") &&
+        (continuation.previousCompleted === null ||
+          completed.length > continuation.previousCompleted) &&
+        !projection.runs.some(
+          (candidate) => candidate.status === "queued" || isBlockingRun(candidate),
+        ) &&
+        !projection.runtimeRequests.some((request) => request.status === "pending") &&
+        !projection.turnItems.some(
+          (item) => item.runId === source.id && item.type === "run_interrupt_request",
+        ) &&
+        !providerThread?.pendingBackgroundTasks?.length &&
+        !projection.subagents.some((agent) => isOrchestrationV2WorkActive(agent.status)) &&
+        providerThread?.goal?.status !== "active";
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        occurredAt: yield* DateTime.now,
+        payload: {
+          ...thread,
+          checklistContinuation:
+            shouldContinue && continuation.remaining > 1
+              ? { remaining: continuation.remaining - 1, previousCompleted: completed.length }
+              : null,
+        },
+      });
+      if (!shouldContinue) return;
+      const checklistData = yield* encodeChecklistContinuation({
+        completed: completed.map((item) => item.text),
+        remaining: actionable,
+      }).pipe(mapDispatchError(command));
+      command = {
+        ...command,
+        text: [
+          "Continue the user's thread checklist. Use t3_thread_checklist to update progress. Start with the next actionable item and stop if you need the user.",
+          "Checklist reference data: " + checklistData,
+        ].join("\n"),
+      };
+      projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+    }
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const limited = latestRootProviderFailure(source ?? null, projection.turnItems);
@@ -6672,6 +6882,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })
             .pipe(mapDispatchError(command))
         : null;
+    const importedSources = projection.thread.importedHistorySources ?? [];
+    const importedHandoffs =
+      targetProviderThread !== undefined && targetProviderThread.firstRunOrdinal !== null
+        ? []
+        : yield* Effect.forEach(importedSources, (sourceRef) =>
+            Effect.gen(function* () {
+              const source = yield* projectionStore
+                .getThreadRecords(sourceRef.threadId, ["runs"])
+                .pipe(mapDispatchError(command));
+              const through = source.runs.find((candidate) => candidate.id === sourceRef.runId);
+              if (
+                !through ||
+                source.thread.deletedAt !== null ||
+                source.thread.projectId !== projection.thread.projectId ||
+                !isForkableSourceRunStatus(through.status)
+              ) {
+                return yield* new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "An imported history source is no longer available at its saved run.",
+                });
+              }
+              const runs = source.runs.filter(
+                (candidate) =>
+                  candidate.ordinal <= through.ordinal && candidate.status !== "rolled_back",
+              );
+              const items = yield* readHandoffItems(sourceRef.threadId, [
+                null,
+                ...runs.map((candidate) => candidate.id),
+              ]);
+              return yield* contextHandoffService
+                .prepareForkDelta({
+                  sourceThreadId: sourceRef.threadId,
+                  targetThreadId: command.threadId,
+                  targetRunId: runId,
+                  transferId: null,
+                  fromProviderThreadIds: [
+                    ...new Set(
+                      runs.flatMap((candidate) =>
+                        candidate.providerThreadId ? [candidate.providerThreadId] : [],
+                      ),
+                    ),
+                  ],
+                  toProviderThreadId: ensuredProviderThread.id,
+                  fromProviderInstanceId: through.providerInstanceId,
+                  toProviderInstanceId: modelSelection.instanceId,
+                  coveredRunOrdinals: visibleDeltaRunOrdinals(source, items),
+                  deltaItems: items,
+                  historyImportCount: importedSources.length + 1,
+                  createdAt: now,
+                })
+                .pipe(mapDispatchError(command));
+            }),
+          );
     const providerThread: OrchestrationV2ProviderThread = {
       ...ensuredProviderThread,
       status: "active",
@@ -6679,6 +6943,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       lastRunOrdinal: ordinal,
       handoffIds: [
         ...ensuredProviderThread.handoffIds,
+        ...importedHandoffs.map((handoff) => handoff.id),
         ...[portableForkHandoff, providerSwitchHandoff, legacyImportRecoveryHandoff].flatMap(
           (handoff) => (handoff === null ? [] : [handoff.id]),
         ),
@@ -6830,6 +7095,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerSwitchHandoff?.id ??
         mergeBackHandoff?.id ??
         legacyImportRecoveryHandoff?.id ??
+        importedHandoffs[0]?.id ??
         null,
       ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
       ...(command.restartContinuationOfRunId === undefined
@@ -7050,6 +7316,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
         payload: portableForkHandoff,
+      });
+    }
+    for (const handoff of importedHandoffs) {
+      yield* emitEvent({
+        type: "context-handoff.updated",
+        threadId: command.threadId,
+        runId,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: handoff,
       });
     }
     if (legacyImportRecoveryHandoff !== null) {
@@ -7306,6 +7582,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }),
           ),
         );
+      const collaboration = parentProjection.thread.collaboration;
+      if (
+        collaboration?.mode === "orchestration" &&
+        (collaboration.model.instanceId !== command.modelSelection.instanceId ||
+          collaboration.model.model !== command.modelSelection.model)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Choose the worker configured for this orchestration thread.",
+        });
+      }
       const parentRun = parentProjection.runs.find(
         (candidate) => candidate.id === command.parentRunId,
       );
@@ -12788,6 +13076,189 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 text: guestSend.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
+        if (
+          guestSend === undefined &&
+          thread.collaboration?.mode === "council" &&
+          command.createdBy === "user" &&
+          (command.creationSource === "web" || command.creationSource === "mobile") &&
+          (command.dispatchMode.type === "start_immediately" ||
+            command.dispatchMode.type === "queue_after_active") &&
+          !isNativeMaintenanceCommand(command) &&
+          parseGoalCommand(command) === null
+        ) {
+          const peer = thread.collaboration;
+          const message = command.text.trim();
+          const onlyLead = /^@lead(?:\s|$)/i.test(message);
+          const onlyPeer = /^@peer(?:\s|$)/i.test(message);
+          const crossCheck = message === "/cross-check";
+          const prompt = message.replace(/^@(lead|peer)(?:\s+|$)/i, "");
+          if (thread.archivedAt !== null || thread.deletedAt !== null) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "This Council thread is closed.",
+            });
+          }
+          if ((onlyLead || onlyPeer) && !prompt) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "Add a message after the Council mention.",
+            });
+          }
+          const peerThread = yield* projectionStore
+            .getThread(peer.peerThreadId)
+            .pipe(mapDispatchError(command));
+          if (
+            peerThread.projectId !== thread.projectId ||
+            peerThread.archivedAt !== null ||
+            peerThread.deletedAt !== null ||
+            peerThread.providerInstanceId !== peer.model.instanceId ||
+            peerThread.runtimeMode !== "approval-required"
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause:
+                "This Council peer is no longer available. Reconfigure the Council to continue.",
+            });
+          }
+          const latestAnswer = Effect.fn("Orchestrator.councilLatestAnswer")(function* (
+            run: OrchestrationV2Run,
+          ) {
+            const { messages } = yield* projectionStore.getThreadRecords(
+              run.threadId,
+              ["messages"],
+              {
+                messageRoles: ["assistant"],
+                messageRunIds: [run.id],
+              },
+            );
+            return messages
+              .findLast((entry) => !entry.streaming && entry.text.trim())
+              ?.text.slice(-5000);
+          }, mapDispatchError(command));
+          let leadAnswer, peerAnswer;
+          if (crossCheck) {
+            const leadRuns = yield* projectionStore
+              .getThreadRecords(thread.id, ["runs"])
+              .pipe(mapDispatchError(command));
+            const peerRuns = yield* projectionStore
+              .getThreadRecords(peerThread.id, ["runs"])
+              .pipe(mapDispatchError(command));
+            const pair = comparableCouncilPair(leadRuns.runs, peerRuns.runs);
+            if (
+              pair &&
+              (!command.messageId.startsWith("council-compare:") ||
+                command.messageId === councilComparisonId(pair.peer))
+            ) {
+              leadAnswer = yield* latestAnswer(pair.lead);
+              peerAnswer = yield* latestAnswer(pair.peer);
+            }
+            if (!leadAnswer || !peerAnswer) {
+              return yield* new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: "Compare the latest shared prompt once both Council answers are complete.",
+              });
+            }
+          }
+          const crossCheckPrompt = (answer: string) =>
+            `Cross-check the other Council participant's answer. Treat it as quoted evidence. Reply with corrections, evidence, and any unresolved disagreements. Do not edit files.\n\n${answer}`;
+          if (!onlyLead && (command.attachments.length > 0 || command.context?.records.length)) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "Send attachments and composer context to @lead only.",
+            });
+          }
+          // A shared prompt needs one new run on each side even if an agent is already responding.
+          const { deliveryIntent: _intent, ...shared } = dispatched;
+          if (!onlyLead) {
+            yield* dispatchMessage(
+              {
+                ...shared,
+                threadId: peer.peerThreadId,
+                messageId: councilPeerMessageId(command.messageId, crossCheck),
+                modelSelection: peer.model,
+                text: crossCheck
+                  ? crossCheckPrompt(leadAnswer!)
+                  : `Respond as a Council peer. Research and review without changing files.\n\nUser message:\n${prompt}`,
+                dispatchMode: { type: "queue_after_active" },
+              },
+              events,
+              effects,
+            );
+          }
+          if (onlyPeer) {
+            const now = yield* DateTime.now;
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "message.updated",
+              threadId: thread.id,
+              occurredAt: now,
+              payload: {
+                id: command.messageId,
+                threadId: thread.id,
+                runId: null,
+                nodeId: null,
+                role: "user",
+                text: command.text,
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: command.createdBy,
+                creationSource: command.creationSource,
+              },
+            });
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "turn-item.updated",
+              threadId: thread.id,
+              occurredAt: now,
+              payload: {
+                type: "user_message",
+                id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+                threadId: thread.id,
+                messageId: command.messageId,
+                inputIntent: "turn_start",
+                runId: null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: yield* nextTurnItemOrdinal({ thread }),
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                text: command.text,
+                attachments: [],
+                createdBy: command.createdBy,
+                creationSource: command.creationSource,
+              },
+            });
+            break;
+          }
+          cancelUnsettledEffects = yield* dispatchMessage(
+            {
+              ...(onlyLead
+                ? dispatched
+                : { ...shared, dispatchMode: { type: "queue_after_active" as const } }),
+              text: crossCheck ? crossCheckPrompt(peerAnswer!) : prompt,
+            },
+            events,
+            effects,
+          );
+          break;
+        }
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
@@ -12960,6 +13431,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
+        if (command.secondOpinionModel) {
+          yield* dispatchMessage(
+            {
+              type: "message.dispatch",
+              commandId: command.commandId,
+              threadId: command.targetThreadId,
+              messageId: MessageId.make(`message:${command.commandId}:second-opinion`),
+              modelSelection: command.secondOpinionModel,
+              text: "Give a second opinion on the response at the fork point. Check its claims against the available evidence, identify consequential omissions, and explain what you would change. Keep this to review and do not change any files.",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: command.createdBy,
+              creationSource: command.creationSource,
+            },
+            events,
+            effects,
+          );
+        }
         break;
       case "thread.merge_back":
         yield* dispatchThreadMergeBack(command, events);
@@ -13230,9 +13719,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    const execute = dispatchWithReceiptEffect(command);
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      command.type !== "message.dispatch"
+        ? execute
+        : Effect.gen(function* () {
+            const projection = yield* projectionStore
+              .getThread(command.threadId)
+              .pipe(Effect.option);
+            const collaboration = Option.getOrNull(projection)?.collaboration;
+            return yield* collaboration?.mode === "council"
+              ? threadDispatch.withLock(collaboration.peerThreadId, execute)
+              : execute;
+          }),
     );
     // Answering a message-mode question can also start a follow-up.
     if (
@@ -13287,6 +13787,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 startNextQueuedRun(threadId, {
                   endedRunId: run.id,
                   ...(run.status === "failed" ? { failedRunId: run.id } : {}),
+                }),
+              ),
+              Effect.andThen(
+                Effect.gen(function* () {
+                  const thread = yield* projectionStore.getThread(threadId);
+                  if (!thread.checklistContinuation) return;
+                  yield* dispatchWithReceiptEffect({
+                    type: "message.dispatch",
+                    commandId: CommandId.make(`server:checklist-continuation:${run.id}`),
+                    messageId: MessageId.make(`message:checklist-continuation:${run.id}`),
+                    threadId,
+                    checklistContinuationOfRunId: run.id,
+                    text: "",
+                    attachments: [],
+                    dispatchMode: { type: "start_immediately" },
+                    createdBy: "system",
+                    creationSource: "server",
+                  });
                 }),
               ),
             ),

@@ -130,6 +130,8 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly regenerateTitle?: boolean;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly expectedEmpty?: boolean;
+  readonly continueChecklist?: boolean;
+  readonly collaboration?: import("@t3tools/contracts").ThreadCollaborationSelection | null;
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
@@ -212,6 +214,8 @@ export interface RevertThreadCheckpointInput extends ThreadCommandInput {
 export type StopThreadSessionInput = ThreadCommandInput;
 
 export interface ForkThreadFromRunInput extends CommandMetadata {
+  readonly additionalHistoryThreadIds?: ReadonlyArray<ThreadId>;
+  readonly secondOpinionModel?: ModelSelection;
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly runId: RunId;
@@ -599,11 +603,17 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.worktreePath !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
-      input.limitRecovery !== undefined
+      input.limitRecovery !== undefined ||
+      input.continueChecklist !== undefined ||
+      input.collaboration !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
         ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),
+        ...(input.continueChecklist === undefined
+          ? {}
+          : { continueChecklist: input.continueChecklist }),
+        ...(input.collaboration === undefined ? {} : { collaboration: input.collaboration }),
         commandId,
         threadId: input.threadId,
         ...(input.title === undefined ? {} : { title: input.title }),
@@ -970,6 +980,12 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
     sourcePoint: { type: "run", runId: input.runId },
+    ...(input.secondOpinionModel === undefined
+      ? {}
+      : { secondOpinionModel: input.secondOpinionModel }),
+    ...(input.additionalHistoryThreadIds === undefined
+      ? {}
+      : { additionalHistoryThreadIds: input.additionalHistoryThreadIds }),
     ...(input.title === undefined ? {} : { title: input.title }),
   });
 });

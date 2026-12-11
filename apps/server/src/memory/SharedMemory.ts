@@ -45,6 +45,8 @@ import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
+const MEMORY_CAPTURE_RESERVATION = 8_704;
+
 export type MemoryActor =
   | { readonly kind: "user" }
   | {
@@ -786,7 +788,7 @@ const make = Effect.gen(function* () {
       !input.text.trim() ||
       sensitiveMemoryText.test(input.text) ||
       !settings.extractorModel.trim() ||
-      settings.maxDailyTokens < 8704
+      settings.maxDailyTokens < MEMORY_CAPTURE_RESERVATION
     )
       return;
     const actor = { kind: "agent" as const, ...input.context };
@@ -818,7 +820,7 @@ const make = Effect.gen(function* () {
         continue;
       const day = DateTime.formatIso(yield* DateTime.now).slice(0, 10);
       const claimed =
-        yield* sql`UPDATE memory_capture_jobs SET status='running', day=${day}, reserved_tokens=8704 WHERE id=${row.id} AND status='pending' AND (SELECT COALESCE(SUM(reserved_tokens),0) FROM memory_capture_jobs WHERE day=${day}) + 8704 <= ${settings.maxDailyTokens} RETURNING id`;
+        yield* sql`UPDATE memory_capture_jobs SET status='running', day=${day}, reserved_tokens=${MEMORY_CAPTURE_RESERVATION} WHERE id=${row.id} AND status='pending' AND (SELECT COALESCE(SUM(reserved_tokens),0) FROM memory_capture_jobs WHERE day=${day}) + ${MEMORY_CAPTURE_RESERVATION} <= ${settings.maxDailyTokens} RETURNING id`;
       if (!claimed.length) continue;
       const actor = { kind: "agent" as const, ...job.context };
       const result = yield* extractor
@@ -929,9 +931,20 @@ const make = Effect.gen(function* () {
       const rows = yield* sql<{
         payload: string;
       }>`SELECT payload FROM memory_receipts WHERE thread_id=${threadId} ORDER BY rowid DESC LIMIT 1`;
+      const settings = yield* readSettings;
+      const [categories] = yield* sql<{ configured: number }>`
+        SELECT (EXISTS(SELECT 1 FROM memory_scopes) OR EXISTS(SELECT 1 FROM memory_bindings)) AS configured
+      `;
       return {
         receipt: rows[0] ? yield* decodeReceipt(rows[0].payload) : null,
         policy: yield* readThreadPolicy(threadId),
+        setup: {
+          hasCategories: categories?.configured === 1,
+          recallEnabled: settings.recallEnabled,
+          learningMode: settings.learningMode,
+          extractorConfigured: settings.extractorModel.trim().length > 0,
+          hasCaptureBudget: settings.maxDailyTokens >= MEMORY_CAPTURE_RESERVATION,
+        },
       };
     }, Effect.mapError(storage)),
     state: Effect.gen(function* () {

@@ -1,3 +1,5 @@
+import { councilRecipients, type CouncilRecipient } from "@t3tools/shared/council";
+import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
@@ -348,6 +350,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  councilRecipient?: CouncilRecipient;
+  onRecipientChange?: (recipient: CouncilRecipient) => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -3531,6 +3535,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {composerControls}
                   </div>
                   {showMobilePendingAnswerActions ? null : composerVoiceControl}
+                  {props.councilRecipient && !pendingPrimaryAction && !showPlanFollowUpPrompt ? (
+                    <div className="shrink-0">
+                      <Select<CouncilRecipient>
+                        value={props.councilRecipient}
+                        onValueChange={(value) => {
+                          if (value) props.onRecipientChange?.(value);
+                        }}
+                      >
+                        <SelectTrigger
+                          variant="ghost"
+                          size="compact"
+                          aria-label="Send next message to"
+                        >
+                          {props.councilRecipient}
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {councilRecipients.map((name) => (
+                            <SelectItem key={name} value={name}>
+                              {name}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  ) : null}
                   <ComposerFooterPrimaryActions
                     compact={isComposerPrimaryActionsCompact}
                     canOperateThread={canOperateThread}

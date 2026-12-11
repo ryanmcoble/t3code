@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./council": {
+      "types": "./src/council.ts",
+      "import": "./src/council.ts"
+    },
     "./changedFileKind": {
       "types": "./src/changedFileKind.ts",
       "import": "./src/changedFileKind.ts"

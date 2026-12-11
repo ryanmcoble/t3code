@@ -25,6 +25,7 @@ import * as SecretRequests from "./SecretRequests.ts";
 
 const threadId = ThreadId.make("thread-orchestrator");
 const turnItemId = TurnItemId.make("turn-item:secret-request:1");
+const secondTurnItemId = TurnItemId.make("turn-item:secret-request:2");
 const projectId = ProjectId.make("project-1");
 
 const withService = <A, E>(
@@ -40,6 +41,7 @@ const withService = <A, E>(
     readonly runStatus?: string;
     readonly removeFails?: boolean;
     readonly closedFirst?: boolean;
+    readonly secondRequest?: boolean;
     readonly failedRecords?: number;
   } = {},
 ) =>
@@ -47,6 +49,7 @@ const withService = <A, E>(
     const stored = new Map<string, Uint8Array>();
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     let secretStatus = "pending";
+    let secondStatus = "pending";
     let failedRecords = options.failedRecords ?? 0;
     const requestThreadId = options.threadId ?? threadId;
     const layerDependencies = Layer.mergeAll(
@@ -96,7 +99,9 @@ const withService = <A, E>(
         getThreadRecords: () =>
           Effect.succeed({
             thread: { projectId },
-            runs: [{ id: "run-1", status: options.runStatus ?? "running" }],
+            runs: [
+              { id: "run-1", providerInstanceId: "codex", status: options.runStatus ?? "running" },
+            ],
             turnItems: [
               {
                 id: turnItemId,
@@ -109,6 +114,20 @@ const withService = <A, E>(
                 ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
                 secretStatus,
               },
+              ...(options.secondRequest
+                ? [
+                    {
+                      id: secondTurnItemId,
+                      threadId: requestThreadId,
+                      runId: "run-1",
+                      nodeId: "node-root",
+                      type: "secret_request",
+                      label: "GitHub token",
+                      reason: "Used as GH_TOKEN.",
+                      secretStatus: secondStatus,
+                    },
+                  ]
+                : []),
             ],
           } as never),
         dispatch: (command) => {
@@ -120,6 +139,11 @@ const withService = <A, E>(
             dispatched.push(command);
             if (options.closedFirst && command.type === "secret_request.record") {
               secretStatus = "cancelled";
+            } else if (
+              command.type === "secret_request.record" &&
+              command.turnItemId === secondTurnItemId
+            ) {
+              secondStatus = command.secretStatus;
             } else if (command.type === "secret_request.record" && secretStatus === "pending") {
               secretStatus = command.secretStatus;
             }
@@ -160,6 +184,41 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
       const again = yield* service.consume({ ref, projectId }).pipe(Effect.flip);
       assert.include(again.message, "already used");
     }),
+  ),
+);
+
+it.effect("releases a remembered credential only after explicit reuse approval", () =>
+  withService(
+    ({ service, dispatched }) =>
+      Effect.gen(function* () {
+        yield* service.answer({
+          threadId,
+          turnItemId,
+          answer: { type: "save", secret: "private-value", remember: true },
+        });
+        const first = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+        assert.equal(yield* service.consume({ ref: first, projectId }), "private-value");
+        assert.isTrue(
+          Option.isNone(yield* service.savedRef({ threadId, turnItemId: secondTurnItemId })),
+        );
+        yield* service.answer({
+          threadId,
+          turnItemId: secondTurnItemId,
+          answer: { type: "reuse" },
+        });
+        const second = Option.getOrThrow(
+          yield* service.savedRef({ threadId, turnItemId: secondTurnItemId }),
+        );
+        assert.notEqual(first, second);
+        assert.equal(yield* service.consume({ ref: second, projectId }), "private-value");
+        assert.isTrue(
+          Option.isNone(yield* service.savedRef({ threadId, turnItemId: secondTurnItemId })),
+        );
+        assert.isFalse(
+          dispatched.some((command) => Object.values(command).includes("private-value")),
+        );
+      }),
+    { secondRequest: true },
   ),
 );
 

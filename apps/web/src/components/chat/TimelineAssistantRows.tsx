@@ -1,11 +1,13 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
-import { type RunId } from "@t3tools/contracts";
+import { type EnvironmentId, type ModelSelection, type RunId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { memo, use, useState } from "react";
 import { type ChatMessage, type TurnDiffSummary } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import { GitForkIcon } from "lucide-react";
+import { GitForkIcon, MessageCirclePlusIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
+import { CollaborationModelChoices } from "./CollaborationModelChoices";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -104,28 +106,70 @@ function AssistantForkButton({
   const runId = projectedItem.item.runId;
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
-                () => setBusy(false),
-              );
-            }}
-            aria-label="Fork from this response"
-          />
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
+                  () => setBusy(false),
+                );
+              }}
+              aria-label="Fork from this response"
+            />
+          }
+        >
+          <GitForkIcon className={cn("size-3", busy && "animate-pulse")} />
+        </TooltipTrigger>
+        <TooltipPopup side="top">Fork from this response</TooltipPopup>
+      </Tooltip>
+      <SecondOpinionButton
+        environmentId={ctx.activeThreadEnvironmentId}
+        onSelect={(secondOpinionModel) =>
+          onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId, secondOpinionModel })
         }
+      />
+    </>
+  );
+}
+
+function SecondOpinionButton({
+  environmentId,
+  onSelect,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly onSelect: (model: ModelSelection) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        render={<Button size="xs" variant="ghost" aria-label="Ask for a second opinion" />}
       >
-        <GitForkIcon className={cn("size-3", busy && "animate-pulse")} />
-      </TooltipTrigger>
-      <TooltipPopup side="top">Fork from this response</TooltipPopup>
-    </Tooltip>
+        <MessageCirclePlusIcon className="size-3" />
+      </DialogTrigger>
+      <DialogPopup>
+        <DialogTitle>Ask for a second opinion</DialogTitle>
+        <DialogDescription>
+          Choose a model to review this response in a linked fork.
+        </DialogDescription>
+        {open ? (
+          <CollaborationModelChoices
+            environmentId={environmentId}
+            onSelect={(model) => {
+              setOpen(false);
+              void onSelect(model);
+            }}
+          />
+        ) : null}
+      </DialogPopup>
+    </Dialog>
   );
 }
 

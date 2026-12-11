@@ -32,6 +32,11 @@ export function ThreadMemoryStatus({
   const [editing, setEditing] = useState<string | null>(null);
   if (!supported || !allowed) return null;
   const receipt = status.data?.receipt;
+  const setup = status.data?.setup;
+  const learningSetupMissing =
+    setup?.hasCategories &&
+    setup.learningMode !== "manual" &&
+    (!setup.extractorConfigured || !setup.hasCaptureBudget);
   const policy = status.data?.policy ?? { threadId, recall: true, learn: true };
   const disabled = busy || status.isPending || !status.data;
   const change = async (field: "recall" | "learn", value: boolean) => {
@@ -48,9 +53,13 @@ export function ThreadMemoryStatus({
   return (
     <details className="border-b px-4 py-1 text-xs text-muted-foreground">
       <summary>
-        {receipt
-          ? `Memory: ${receipt.status} · ${receipt.entries.length} entries · ${receipt.estimatedTokens} tokens`
-          : "Memory controls"}
+        {setup?.hasCategories === false
+          ? "Memory: no categories configured"
+          : setup?.recallEnabled === false || !policy.recall
+            ? "Memory: recall disabled"
+            : receipt
+              ? `Memory: ${receipt.status} · ${receipt.entries.length} entries · ${receipt.estimatedTokens} tokens`
+              : "Memory controls"}
       </summary>
       <div className="space-y-2 py-2">
         <label className="flex gap-2">
@@ -71,6 +80,16 @@ export function ThreadMemoryStatus({
           />
           Allow learning from this thread
         </label>
+        {setup?.hasCategories === false ? (
+          <p className="text-muted-foreground">
+            Create or connect a category in the environment's Memory settings.
+          </p>
+        ) : null}
+        {learningSetupMissing ? (
+          <p className="text-muted-foreground">
+            Learning needs a local extraction model and a daily token budget of at least 8,704.
+          </p>
+        ) : null}
         {receipt?.categories.map((category) => (
           <p key={category.id}>
             {category.name} · {category.reason}

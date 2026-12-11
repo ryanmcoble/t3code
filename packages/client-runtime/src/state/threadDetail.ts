@@ -1,3 +1,4 @@
+import { councilRows } from "./council.ts";
 import {
   OrchestrationV2AppThread,
   OrchestrationV2TurnItem,
@@ -266,6 +267,45 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-quiet-thread:${key}`));
   });
 
+  const councilRowsAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const lead = get(quietThreadAtomFamily(key))?.projection;
+      const council = lead?.thread.collaboration;
+      if (!lead || council?.mode !== "council") return null;
+      const peer = get(
+        threadAtomFamily(
+          threadKey({
+            environmentId: parseThreadKey(key).environmentId,
+            threadId: council.peerThreadId,
+          }),
+        ),
+      )?.projection;
+      return peer ? councilRows(lead, peer) : null;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`council-rows:${key}`)),
+  );
+
+  const taskListAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const projection = get(quietThreadAtomFamily(key))?.projection;
+      if (!projection) return null;
+      if (projection.thread.checklist) return projection.thread.checklist.items;
+      let latest = null;
+      let latestOrdinal = -1;
+      for (const plan of projection.plans) {
+        if (plan.kind !== "todo_list" || plan.status === "superseded") continue;
+        const run = projection.runs.find((candidate) => candidate.id === plan.runId);
+        if (run?.status === "rolled_back") continue;
+        const node = projection.nodes.find((candidate) => candidate.id === plan.nodeId);
+        if (node && run?.rootNodeId && node.parentNodeId !== run.rootNodeId) continue;
+        const ordinal = run?.ordinal ?? 0;
+        if (ordinal < latestOrdinal) continue;
+        latest = plan;
+        latestOrdinal = ordinal;
+      }
+      return latest?.steps ?? null;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-task-list:${key}`)),
+  );
+
   const visibleTurnItemsAtomFamily = Atom.family((key: string) => {
     const projectQuestionHistory = createQuestionHistoryProjector();
     return Atom.make((get): OrchestrationV2ThreadProjection["visibleTurnItems"] => {
@@ -515,6 +555,18 @@ export function createEnvironmentThreadDetailAtoms<E>(
     stateAtom: (ref: ScopedThreadRef) => threadStateValueAtomFamily(threadKey(ref)),
     threadAtom: (ref: ScopedThreadRef) => threadAtomFamily(threadKey(ref)),
     quietThreadAtom: (ref: ScopedThreadRef) => quietThreadAtomFamily(threadKey(ref)),
+    councilRowsAtom: (ref: ScopedThreadRef) => councilRowsAtomFamily(threadKey(ref)),
+    taskListAtom: (ref: ScopedThreadRef) => taskListAtomFamily(threadKey(ref)),
+    hasChecklistAtom: (ref: ScopedThreadRef) =>
+      Atom.map(
+        quietThreadAtomFamily(threadKey(ref)),
+        (value) => value?.projection.thread.checklist !== undefined,
+      ),
+    checklistContinuationAtom: (ref: ScopedThreadRef) =>
+      Atom.map(
+        quietThreadAtomFamily(threadKey(ref)),
+        (value) => value?.projection.thread.checklistContinuation ?? null,
+      ),
     visibleTurnItemsAtom: (ref: ScopedThreadRef) => visibleTurnItemsAtomFamily(threadKey(ref)),
     quietVisibleTurnItemsAtom: (ref: ScopedThreadRef) =>
       quietVisibleTurnItemsAtomFamily(threadKey(ref)),
@@ -528,3 +580,5 @@ export function createEnvironmentThreadDetailAtoms<E>(
     historyAtom: (ref: ScopedThreadRef) => historyAtomFamily(threadKey(ref)),
   };
 }
+
+export type { CouncilRow } from "./council.ts";

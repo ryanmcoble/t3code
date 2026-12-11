@@ -169,6 +169,15 @@ export const MemoryThreadPolicy = Schema.Struct({
 export const MemoryThreadStatus = Schema.Struct({
   receipt: Schema.NullOr(MemoryRecallReceipt),
   policy: MemoryThreadPolicy,
+  setup: Schema.optionalKey(
+    Schema.Struct({
+      hasCategories: Schema.Boolean,
+      recallEnabled: Schema.Boolean,
+      learningMode: MemorySettings.fields.learningMode,
+      extractorConfigured: Schema.Boolean,
+      hasCaptureBudget: Schema.Boolean,
+    }),
+  ),
 });
 export const MemoryState = Schema.Struct({
   captureUsage: Schema.optionalKey(

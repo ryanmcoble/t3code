@@ -433,6 +433,27 @@ const LenientThreadOpens = Schema.NullOr(OrchestrationV2ThreadOpens).pipe(
   Schema.catchDecoding(() => Effect.succeedSome(null)),
 );
 
+export const ThreadHistorySourceIds = Schema.Array(ThreadId).check(Schema.isMaxLength(4));
+
+export const ThreadChecklistItems = Schema.Array(
+  Schema.Struct({
+    id: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+    status: Schema.Literals(["pending", "running", "blocked", "completed"]),
+    note: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
+  }),
+).check(Schema.isMaxLength(40));
+export const ThreadChecklist = Schema.Struct({
+  revision: PositiveInt,
+  items: ThreadChecklistItems,
+});
+
+export const ThreadCollaborationSelection = Schema.Struct({
+  mode: Schema.Literals(["council", "orchestration"]),
+  model: ModelSelection,
+});
+export type ThreadCollaborationSelection = typeof ThreadCollaborationSelection.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -448,6 +469,35 @@ export const OrchestrationV2AppThread = Schema.Struct({
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
+  importedHistorySources: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        runId: RunId,
+      }),
+    ),
+  ),
+  collaboration: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Union([
+        Schema.Struct({
+          mode: Schema.Literal("council"),
+          model: ModelSelection,
+          peerThreadId: ThreadId,
+        }),
+        Schema.Struct({ mode: Schema.Literal("orchestration"), model: ModelSelection }),
+      ]),
+    ),
+  ),
+  checklist: Schema.optionalKey(ThreadChecklist),
+  checklistContinuation: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        remaining: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 })),
+        previousCompleted: Schema.NullOr(NonNegativeInt),
+      }),
+    ),
+  ),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
@@ -3004,6 +3054,11 @@ export const OrchestrationV2Command = Schema.Union([
     expectedBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
+    continueChecklist: Schema.optionalKey(Schema.Boolean),
+    collaboration: Schema.optionalKey(Schema.NullOr(ThreadCollaborationSelection)),
+    checklist: Schema.optionalKey(
+      Schema.Struct({ expectedRevision: NonNegativeInt, items: ThreadChecklistItems }),
+    ),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -3113,6 +3168,7 @@ export const OrchestrationV2Command = Schema.Union([
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
+    checklistContinuationOfRunId: Schema.optionalKey(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
@@ -3253,6 +3309,8 @@ export const OrchestrationV2Command = Schema.Union([
     sourceThreadId: ThreadId,
     targetThreadId: ThreadId,
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
+    additionalHistoryThreadIds: Schema.optionalKey(ThreadHistorySourceIds),
+    secondOpinionModel: Schema.optionalKey(ModelSelection),
     title: Schema.optional(TrimmedNonEmptyString),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),

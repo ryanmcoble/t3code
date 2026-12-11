@@ -1,3 +1,4 @@
+import { councilRecipients, type CouncilRecipient } from "@t3tools/shared/council";
 import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -195,6 +196,8 @@ function useCompactComposerEditor(text: ScaledTextRole, value: string) {
 }
 
 export interface ThreadComposerProps {
+  readonly recipient?: CouncilRecipient;
+  readonly onRecipientChange?: (recipient: CouncilRecipient) => void;
   readonly isDraft?: boolean;
   readonly canOperateThread: boolean;
   readonly placeholder: string;
@@ -475,6 +478,25 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     deliveryDeferred:
       props.connectionState !== "connected" || props.queueCount > 0 || attachmentsUploading,
   });
+  const recipientMenu =
+    props.recipient && !queuedEdit ? (
+      <Menu
+        accessibilityLabel="Send next message to"
+        actions={councilRecipients.map((name) => ({
+          id: name,
+          title: name,
+          state: name === props.recipient ? ("on" as const) : ("off" as const),
+        }))}
+        onPressAction={({ nativeEvent }) => {
+          const selected = councilRecipients.find((name) => name === nativeEvent.event);
+          if (selected) props.onRecipientChange?.(selected);
+        }}
+      >
+        <View className="min-h-10 min-w-11 items-center justify-center px-1">
+          <Text className="text-xs text-foreground-secondary">{props.recipient} ▾</Text>
+        </View>
+      </Menu>
+    ) : null;
   const sendLabel = sendPresentation.label;
   const currentModelSelection = props.selectedThread.modelSelection;
   const modelUnavailable =
@@ -944,6 +966,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   onStart={voiceInput.start}
                   onCancel={voiceInput.cancel}
                 />
+                {recipientMenu}
                 {showStopAction ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
@@ -1147,6 +1170,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onConfirm={voiceInput.stop}
                     onCancel={voiceInput.cancel}
                   />
+                  {recipientMenu}
                   {showStopAction ? (
                     <ComposerActionButton
                       size={usesLargeControls ? "large" : "regular"}

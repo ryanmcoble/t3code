@@ -1,3 +1,5 @@
+import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import type { SecretRequestAnswerInput } from "@t3tools/contracts";
 import { pipe } from "effect/Function";
 import {
   SECRET_REQUEST_DEFAULT_PLACEHOLDER,
@@ -70,14 +72,14 @@ function PendingSecretRequestForm(props: {
     reportDefect: false,
   });
   const [secret, setSecret] = useState("");
+  const [remember, setRemember] = useState(false);
+  const toolsOnly = item.delivery !== "file";
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
 
-  const send = async (
-    reply: { readonly type: "save"; readonly secret: string } | { readonly type: "decline" },
-  ) => {
+  const send = async (reply: SecretRequestAnswerInput["answer"]) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
     inFlight.current = true;
@@ -118,7 +120,9 @@ function PendingSecretRequestForm(props: {
         importantForAutofill="no"
         spellCheck={false}
         returnKeyType="done"
-        onSubmitEditing={() => void send({ type: "save", secret })}
+        onSubmitEditing={() =>
+          void send({ type: "save", secret, ...(toolsOnly && remember ? { remember: true } : {}) })
+        }
       />
       {error !== null ? (
         <Text
@@ -134,8 +138,32 @@ function PendingSecretRequestForm(props: {
         tone="primary"
         fullWidth
         disabled={submitting || secret.trim().length === 0}
-        onPress={() => void send({ type: "save", secret })}
+        onPress={() =>
+          void send({ type: "save", secret, ...(toolsOnly && remember ? { remember: true } : {}) })
+        }
       />
+      {toolsOnly ? (
+        <View className="gap-2">
+          <ListToggleRow
+            label="Remember for matching requests in this project"
+            value={remember}
+            disabled={submitting}
+            onValueChange={setRemember}
+          />
+          <Button
+            label="Use saved credential"
+            tone="text"
+            disabled={submitting}
+            onPress={() => void send({ type: "reuse" })}
+          />
+          <Button
+            label="Forget saved credential"
+            tone="text"
+            disabled={submitting}
+            onPress={() => void send({ type: "forget" })}
+          />
+        </View>
+      ) : null}
       <View className="flex-row items-center justify-between gap-2">
         <View className="flex-1 flex-row items-center gap-1.5">
           <SymbolView

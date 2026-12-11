@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -162,6 +163,7 @@ import { attachmentVideoPreviewSource } from "../../lib/videoPreviewSource";
 import { CopyTextButton } from "./CopyTextButton";
 import { getReviewSectionIdForCheckpoint } from "../review/reviewModel";
 import { setReviewSelectedSectionId } from "../review/reviewState";
+import { ThreadHistoryPicker } from "./ThreadHistoryPicker";
 import { Menu } from "../../components/ui/Menu";
 import { copyPromptLink } from "../prompt-links/prompt-link-actions";
 import { parseReviewCommentMessageSegments } from "../review/reviewCommentSelection";
@@ -250,7 +252,11 @@ import { serverEnvironment } from "../../state/server";
 import { composerDocumentAttachmentRecord } from "../../lib/composerContext";
 import * as Option from "effect/Option";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { ThreadWorkflowOpening, useWorkflowOpening } from "./thread-workflow-opening";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useV2ItemSupport } from "../../state/v2-item-support";
@@ -329,6 +335,8 @@ export interface ThreadFeedHandle {
 }
 
 export interface ThreadFeedProps {
+  readonly councilActive?: boolean;
+  readonly canCompare?: boolean;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly setupWorkingStartedAt?: string | null;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
@@ -425,6 +433,7 @@ function AssistantForkButton(props: {
   const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork from response");
   const selectDetail = useSelectWorkspaceDetail();
   const [busy, setBusy] = useState(false);
+  const [choosingHistory, setChoosingHistory] = useState(false);
   const canFork = canForkProjectedAssistantItem({
     projectedItem: props.projectedItem,
     capabilities: support.providerSession?.capabilities,
@@ -433,55 +442,87 @@ function AssistantForkButton(props: {
 
   if (!canFork || runId === null) return null;
 
+  const fork = (additionalHistoryThreadIds?: ReadonlyArray<ThreadId>) => {
+    const targetThreadId = ThreadId.make(uuidv4());
+    setBusy(true);
+    void Haptics.selectionAsync();
+    void forkFromRun({
+      environmentId: props.environmentId,
+      input: {
+        sourceThreadId: props.projectedItem.sourceThreadId,
+        targetThreadId,
+        runId,
+        title: `${props.sourceTitle} fork`,
+        creationSource: "mobile",
+        ...(additionalHistoryThreadIds ? { additionalHistoryThreadIds } : {}),
+      },
+    })
+      .then(async (result) => {
+        if (result._tag !== "Success") return;
+        const targetThreadReady = await waitForThreadShell(props.environmentId, targetThreadId);
+        if (!targetThreadReady) {
+          Dialog.alert(
+            "Fork created",
+            "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
+          );
+          return;
+        }
+        selectDetail({
+          name: "Thread",
+          params: { environmentId: props.environmentId, threadId: targetThreadId },
+        });
+      })
+      .finally(() => setBusy(false));
+  };
+
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="Fork from this response"
-      disabled={busy}
-      onPress={() => {
-        const targetThreadId = ThreadId.make(uuidv4());
-        setBusy(true);
-        void Haptics.selectionAsync();
-        void forkFromRun({
-          environmentId: props.environmentId,
-          input: {
-            sourceThreadId: props.projectedItem.sourceThreadId,
-            targetThreadId,
-            runId,
-            title: `${props.sourceTitle} fork`,
-            creationSource: "mobile",
-          },
-        })
-          .then(async (result) => {
-            if (result._tag !== "Success") return;
-            const targetThreadReady = await waitForThreadShell(props.environmentId, targetThreadId);
-            if (!targetThreadReady) {
-              Dialog.alert(
-                "Fork created",
-                "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
-              );
-              return;
-            }
-            selectDetail({
-              name: "Thread",
-              params: { environmentId: props.environmentId, threadId: targetThreadId },
-            });
-          })
-          .finally(() => setBusy(false));
-      }}
-      className="h-7 w-7 items-center justify-center disabled:opacity-40"
-    >
-      {busy ? (
-        <AppActivityIndicator size="small" />
-      ) : (
-        <SymbolView
-          name="arrow.triangle.branch"
-          size={13}
-          tintColor={props.iconColor}
-          type="monochrome"
+    <>
+      <Menu
+        actions={[{ id: "history", title: "Fork with history…" }]}
+        shouldOpenOnLongPress
+        onPressAction={({ nativeEvent }) => {
+          if (busy) return;
+          if (nativeEvent.event === "history") setChoosingHistory(true);
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Fork from this response"
+          accessibilityHint="Touch and hold for additional history options"
+          accessibilityActions={[{ name: "history", label: "Fork with history" }]}
+          onAccessibilityAction={({ nativeEvent }) => {
+            if (!busy && nativeEvent.actionName === "history") setChoosingHistory(true);
+          }}
+          onPress={() => fork()}
+          disabled={busy}
+          className="h-7 w-7 items-center justify-center disabled:opacity-40"
+        >
+          {busy ? (
+            <AppActivityIndicator size="small" />
+          ) : (
+            <SymbolView
+              name="arrow.triangle.branch"
+              size={13}
+              tintColor={props.iconColor}
+              type="monochrome"
+            />
+          )}
+        </Pressable>
+      </Menu>
+      {choosingHistory ? (
+        <ThreadHistoryPicker
+          threadRef={{
+            environmentId: props.environmentId,
+            threadId: props.projectedItem.sourceThreadId,
+          }}
+          onClose={() => setChoosingHistory(false)}
+          onFork={(ids) => {
+            setChoosingHistory(false);
+            fork(ids);
+          }}
         />
-      )}
-    </Pressable>
+      ) : null}
+    </>
   );
 }
 
@@ -1291,6 +1332,71 @@ function RunFoldButton({
         </View>
       ) : null}
     </View>
+  );
+}
+
+function CouncilMessage(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly messageId: string;
+  readonly canCompare: boolean;
+  readonly children: ReactNode;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly linkHandlers: MarkdownLinkHandlers;
+  readonly renderImage: MarkdownImageRenderer;
+  readonly contentWidth: number;
+}) {
+  const { threadRef, children } = props;
+  const row = useAtomValue(environmentThreadDetails.councilRowsAtom(threadRef))?.get(
+    props.messageId,
+  );
+  const start = useAtomCommand(threadEnvironment.startTurn, "compare replies");
+  const [sending, setSending] = useState(false);
+  if (!row) return children;
+  const peer = row.peer;
+  const compare = peer?.compare;
+  return (
+    <>
+      {row.lead ? (
+        <Text className="px-1 pb-1 text-xs text-foreground-muted">{row.lead} · Lead</Text>
+      ) : null}
+      {row.comparison ? (
+        <Text className="px-1 py-2 text-xs text-foreground-muted">Cross-check · One round</Text>
+      ) : (
+        children
+      )}
+      {peer ? (
+        <View className="mb-4 gap-1 px-1">
+          <Text className="text-xs text-foreground-muted">{peer.model} · Peer</Text>
+          <MarkdownImageAvailableWidthContext value={props.contentWidth}>
+            <AssistantMarkdownContent
+              markdown={peer.text}
+              environmentId={threadRef.environmentId}
+              markdownStyles={props.markdownStyles}
+              linkHandlers={props.linkHandlers}
+              renderImage={props.renderImage}
+            />
+          </MarkdownImageAvailableWidthContext>
+          {compare && props.canCompare ? (
+            <View className="self-start">
+              <Button
+                label={sending ? "Comparing…" : "Compare replies"}
+                tone="secondary"
+                disabled={sending}
+                onPress={async () => {
+                  if (sending) return;
+                  setSending(true);
+                  const result = await start({
+                    environmentId: threadRef.environmentId,
+                    input: { ...compare, creationSource: "mobile" },
+                  });
+                  if (result._tag !== "Success") setSending(false);
+                }}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </>
   );
 }
 
@@ -3149,6 +3255,63 @@ export const ThreadFeed = memo(function ThreadFeed({
     }
   }, [textSizeKey, contentWidth, hasHtmlRenders, beginReflow, listRef]);
 
+  const renderContent = (info: { item: ThreadFeedRow; index: number }) => {
+    const content = renderFeedEntry(info, {
+      environmentId: props.environmentId,
+      dispatchingMessageId: props.dispatchingMessageId,
+      onEditPendingMessage: props.onEditPendingMessage,
+      onUseArtifactTemplate: props.onUseArtifactTemplate,
+      threadId: props.threadId,
+      copiedRowId,
+      expandedWorkRows,
+      workRowSizing,
+      workGroupScrollPositions,
+      terminalAssistantMessageIds,
+      unsettledTurnId,
+      compactionLabelsByEntryId,
+      failedRunIds,
+      onCopyWorkRow,
+      onToggleWorkGroup,
+      onToggleWorkRow,
+      onToggleTurnFold,
+      onOpenTurnDiff,
+      onPressPreview,
+      onPlaybackStart: onInlinePlaybackStart,
+      markdownLinkHandlers,
+      renderMarkdownImage,
+      renderViewedImage,
+      renderReasoning,
+      iconSubtleColor,
+      screenColor,
+      userBubbleColor,
+      markdownStyles,
+      reviewCommentColors,
+      reviewCommentBubbleWidth,
+      themeAppearance,
+      duoColumns,
+      userBubbleMaxWidth,
+      markdownContentWidth,
+      contentWidth,
+      threadTitle: props.threadTitle,
+      skills: props.skills,
+      workspaceRoot: props.workspaceRoot,
+      workflowOpening,
+    });
+    if (!props.councilActive || !props.detailRef || info.item.type !== "message") return content;
+    return (
+      <CouncilMessage
+        threadRef={props.detailRef}
+        messageId={info.item.id}
+        canCompare={props.canCompare === true}
+        markdownStyles={markdownStyles.assistant}
+        linkHandlers={markdownLinkHandlers}
+        renderImage={renderMarkdownImage}
+        contentWidth={markdownContentWidth}
+      >
+        {content}
+      </CouncilMessage>
+    );
+  };
   const renderItem = (info: { item: ThreadFeedRow; index: number }) => (
     <Animated.View
       key={info.item.id}
@@ -3161,47 +3324,7 @@ export const ThreadFeed = memo(function ThreadFeed({
         workspaceRoot={props.workspaceRoot}
       >
         <ThreadMediaVisibility>
-          {renderFeedEntry(info, {
-            environmentId: props.environmentId,
-            dispatchingMessageId: props.dispatchingMessageId,
-            onEditPendingMessage: props.onEditPendingMessage,
-            onUseArtifactTemplate: props.onUseArtifactTemplate,
-            threadId: props.threadId,
-            copiedRowId,
-            expandedWorkRows,
-            workRowSizing,
-            workGroupScrollPositions,
-            terminalAssistantMessageIds,
-            unsettledTurnId,
-            compactionLabelsByEntryId,
-            failedRunIds,
-            onCopyWorkRow,
-            onToggleWorkGroup,
-            onToggleWorkRow,
-            onToggleTurnFold,
-            onOpenTurnDiff,
-            onPressPreview,
-            onPlaybackStart: onInlinePlaybackStart,
-            markdownLinkHandlers,
-            renderMarkdownImage,
-            renderViewedImage,
-            renderReasoning,
-            iconSubtleColor,
-            screenColor,
-            userBubbleColor,
-            markdownStyles,
-            reviewCommentColors,
-            reviewCommentBubbleWidth,
-            themeAppearance,
-            duoColumns,
-            userBubbleMaxWidth,
-            markdownContentWidth,
-            contentWidth,
-            threadTitle: props.threadTitle,
-            skills: props.skills,
-            workspaceRoot: props.workspaceRoot,
-            workflowOpening,
-          })}
+          {renderContent(info)}
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard key={props.threadId} {...props.worktreeSetup} />
           ) : props.setupWorkingStartedAt && info.index === setupAnchorIndex ? (

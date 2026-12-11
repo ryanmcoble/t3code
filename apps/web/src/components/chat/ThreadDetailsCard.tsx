@@ -81,7 +81,7 @@ export function ThreadDetailsCard({
       // Expandable lists scroll within the card. Counting them toward density would hide
       // the section and workspace controls when the user asks to see more rows.
       const lists = element.querySelectorAll<HTMLElement>(
-        "[data-thread-relationships-panel], [data-thread-details-pr-list], [data-thread-details-container-list]",
+        "[data-thread-relationships-panel], [data-thread-details-pr-list], [data-thread-details-container-list], details[open] [data-thread-details-task-list], details[open] [data-thread-collaboration-settings]",
       );
       const fittingHeight =
         next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);

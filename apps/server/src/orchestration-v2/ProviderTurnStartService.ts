@@ -1443,7 +1443,12 @@ export const layer: Layer.Layer<
                   },
                 });
           if (!(yield* isCurrentAttemptInStatus("running"))) return;
-          const context = [delivery.context, restartNote, recalledMemory]
+          const collaboration = projection.thread.collaboration;
+          const role =
+            collaboration?.mode === "orchestration" && !compact && !goalCommand
+              ? `You are the lead for this conversation. For a task that benefits from delegation, use T3 delegate_task with providerInstanceId "${collaboration.model.instanceId}" and model "${collaboration.model.model}". Give it a bounded brief. You own the final answer and verification.`
+              : "";
+          const context = [delivery.context, restartNote, recalledMemory, role]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

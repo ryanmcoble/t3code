@@ -714,6 +714,34 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
+      case "thread.metadata.update": {
+        const model = command.collaboration?.model;
+        return model === undefined
+          ? Effect.void
+          : orchestrator.getThreadRecords(command.threadId, []).pipe(
+              Effect.flatMap((source) =>
+                assertProviderInstanceEnabled({
+                  projectId: source.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: model.instanceId,
+                }),
+              ),
+            );
+      }
+      case "thread.fork": {
+        const model = command.secondOpinionModel;
+        return model === undefined
+          ? Effect.void
+          : orchestrator.getThreadRecords(command.sourceThreadId, []).pipe(
+              Effect.flatMap((source) =>
+                assertProviderInstanceEnabled({
+                  projectId: source.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: model.instanceId,
+                }),
+              ),
+            );
+      }
       case "delegated_task.request":
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>

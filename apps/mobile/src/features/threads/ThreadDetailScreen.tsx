@@ -1,4 +1,5 @@
-import { ThreadMemoryStatus } from "./ThreadMemoryStatus";
+import { ThreadCollaborationControl } from "./ThreadCollaborationControl";
+import type { CouncilRecipient } from "@t3tools/shared/council";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
@@ -217,6 +218,7 @@ export interface ThreadDetailScreenProps {
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly setupWorkingStartedAt?: string | null;
   readonly canOperateThread: boolean;
+  readonly councilActive?: boolean;
   readonly selectedThread: EnvironmentThreadShell;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
@@ -286,6 +288,7 @@ export interface ThreadDetailScreenProps {
       text: string,
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
+    recipient?: CouncilRecipient,
   ) => Promise<MessageId | null>;
   readonly onReconnectEnvironment: () => void;
   readonly canSwitchThreadProvider: boolean;
@@ -1163,6 +1166,8 @@ function ThreadDetailBody(props: ThreadDetailScreenProps) {
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
+  const [recipient, setRecipient] = useState<CouncilRecipient>("Both");
+  if (!props.councilActive && recipient !== "Both") setRecipient("Both");
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
@@ -1208,7 +1213,8 @@ function ThreadDetailBody(props: ThreadDetailScreenProps) {
             );
           }
         : undefined;
-    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch);
+    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, recipient);
+    if (messageId) setRecipient("Both");
     if (messageId === null || scope.aborted) {
       return messageId;
     }
@@ -1355,11 +1361,14 @@ function ThreadDetailBody(props: ThreadDetailScreenProps) {
                 : "absolute inset-0 bg-screen"
             }
           />
-          <ThreadMemoryStatus
-            environmentId={props.environmentId}
-            threadId={props.selectedThread.id}
-            activityKey={`${props.activityRun?.runId ?? "none"}:${props.activeWorkStartedAt ? "active" : "idle"}`}
-          />
+          {props.selectedThreadDetailRef ? (
+            <ThreadCollaborationControl
+              threadRef={props.selectedThreadDetailRef}
+              canOperate={props.canOperateThread}
+              providers={props.serverConfig?.providers ?? []}
+              activityKey={`${props.activityRun?.runId ?? "none"}:${props.activeWorkStartedAt ? "active" : "idle"}`}
+            />
+          ) : null}
           <RenderErrorBoundary
             key={selectedThreadKey}
             resetKeys={[props.threadCwd]}
@@ -1375,6 +1384,8 @@ function ThreadDetailBody(props: ThreadDetailScreenProps) {
               environmentId={props.environmentId}
               threadId={props.selectedThread.id}
               detailRef={props.selectedThreadDetailRef}
+              councilActive={props.councilActive === true}
+              canCompare={props.canOperateThread}
               workspaceRoot={props.threadCwd}
               feed={props.selectedThreadFeed}
               pendingHandoff={props.pendingHandoff}
@@ -1716,6 +1727,9 @@ function ThreadDetailBody(props: ThreadDetailScreenProps) {
                         onRemoveDraftImage={props.onRemoveDraftImage}
                         onStopThread={props.onStopThread}
                         onResumeQueue={props.onResumeQueue}
+                        {...(props.councilActive && props.canOperateThread
+                          ? { recipient, onRecipientChange: setRecipient }
+                          : {})}
                         onSendMessage={handleSendMessage}
                         onShowUsageLimits={showUsageLimits}
                         canSwitchProvider={props.canSwitchThreadProvider}

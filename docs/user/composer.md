@@ -289,6 +289,53 @@ provider supports it. Web and desktop also offer compaction from the context met
 Claude instances can also compact idle threads for you. See
 [compact long conversations](./providers-claude.md#compact-long-conversations).
 
+## Thread tasks
+
+Open **Tasks** in the desktop thread details panel or above the mobile conversation
+to see the latest progress. Ask the agent to keep a checklist for this thread.
+Agents with T3 tools can read and update the durable checklist with
+`t3_thread_checklist`. Providers that emit task progress can also show their
+current run's list here.
+
+For a durable checklist, **Auto-continue** allows up to two follow-up turns.
+T3 sends the remaining items after the current work completes. Follow-ups pause
+on a stop, a blocked item, a pending request, or a turn with no completed progress.
+Use **Pause** to turn off further follow-ups.
+
+Use **Fork with history** in desktop thread details. On mobile, touch and hold
+the fork button on a response to open its history options. Select up to four additional threads from the same project.
+The fork uses this thread's workspace and receives portable context from the
+selected threads' saved turns.
+
+On desktop, use **Ask for a second opinion** on a response and select a model.
+T3 opens a linked review thread in supervised permission mode and sends the
+selected model a review prompt.
+
+## Collaboration
+
+On an idle thread, open **Thread Details → Collaboration** and choose Council
+or Orchestration. Select the peer or worker model. The current model remains the
+lead. The setting stays with the thread until you select **Off**.
+
+In Council mode, each shared prompt gets a Lead and Peer reply in the conversation.
+Use **Both**, **Lead** or **Peer** beside Send to address the next message.
+A typed `@lead` or `@peer` takes precedence. Choose Lead for attachments and
+composer context. The peer uses supervised permissions. Open the peer thread
+from Thread Details for its full history and any pending approvals.
+
+After both finish the same prompt, **Compare replies** or `/cross-check` gives
+each model one turn to review the other's answer. This uses two additional
+turns. Each receives up to the last 5,000 characters of the other answer.
+
+In Orchestration mode, the lead can assign work to the selected model through
+T3 delegation and use its results in the final answer.
+
+For private tool credential requests, **Remember for matching requests in this
+project** saves a credential for the same project, provider instance, label, and
+reason. A matching request still needs an explicit **Use saved credential**
+approval, and the agent receives a one-use reference. **Forget saved credential**
+removes the reusable value. File delivery stays one-time.
+
 ## Goals
 
 With Codex and Claude, send `/goal` followed by what "done" means, for example
