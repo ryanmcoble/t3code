@@ -1921,7 +1921,30 @@ export const layerWsRpc = (
                   Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
-                  Effect.map((result) => ({ sequence: result.sequence })),
+                  Effect.map((result) => {
+                    const sequence = result.sequence;
+                    if (
+                      command.type === "thread.metadata.update" &&
+                      command.collaboration !== undefined
+                    ) {
+                      // Enabling Council can also update the new peer in this dispatch.
+                      const event = result.storedEvents.findLast(
+                        ({ event }) =>
+                          event.threadId === command.threadId &&
+                          event.type === "thread.metadata-updated",
+                      )?.event;
+                      if (event?.type === "thread.metadata-updated") {
+                        const saved = event.payload.collaboration;
+                        return {
+                          sequence,
+                          savedCollaboration: saved
+                            ? { mode: saved.mode, model: saved.model }
+                            : null,
+                        };
+                      }
+                    }
+                    return { sequence };
+                  }),
                   Effect.mapError((cause) => {
                     const detail = userFacingDispatchErrorMessage(cause);
                     return new OrchestrationV2DispatchCommandError({

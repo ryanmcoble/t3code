@@ -15,6 +15,7 @@ import {
   TurnItemId,
   WS_METHODS,
   type OrchestrationV2Command,
+  type ThreadCollaborationSelection,
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadProjection,
   type ProjectMutation,
@@ -41,6 +42,7 @@ import {
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
+  updateThreadMetadata,
 } from "./commands.ts";
 
 const layerTestCrypto = Layer.succeed(
@@ -65,12 +67,13 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projection?: OrchestrationV2ThreadProjection;
   readonly projectionRequests?: ThreadId[];
   readonly advertiseThreadStop?: boolean;
+  readonly savedCollaboration?: ThreadCollaborationSelection | null;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
       Effect.sync(() => {
         input.commands.push(command);
-        return { sequence: input.commands.length };
+        return { sequence: input.commands.length, savedCollaboration: input.savedCollaboration };
       }),
     [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (requestInput: {
       readonly threadId: ThreadId;
@@ -134,6 +137,53 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("V2 environment commands", () => {
+  it.effect("checks the saved collaboration mode and model even when dispatch succeeded", () =>
+    Effect.gen(function* () {
+      const requested = {
+        mode: "orchestration",
+        model: v2Projection.thread.modelSelection,
+      } as const;
+      const verify = Effect.fn("TestEnvironmentCommands.verifyCollaboration")(function* (
+        stored: OrchestrationV2ThreadProjection["thread"]["collaboration"],
+        selection: typeof requested | null,
+        receipt?: ThreadCollaborationSelection | null,
+      ) {
+        const supervisor = yield* makeSupervisor({
+          commands: [],
+          projects: [],
+          ...(receipt === undefined ? {} : { savedCollaboration: receipt }),
+          projection: {
+            ...v2Projection,
+            thread: {
+              ...v2Projection.thread,
+              ...(stored === undefined ? {} : { collaboration: stored }),
+            },
+          },
+        });
+        return yield* updateThreadMetadata({
+          threadId: v2ThreadId,
+          commandId: CommandId.make("set-mode"),
+          collaboration: selection,
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      });
+
+      const ignored = yield* verify(undefined, requested).pipe(Effect.flip);
+      expect(ignored._tag).toBe("OrchestrationV2DispatchCommandError");
+      const wrongModel = { ...requested, model: { ...requested.model, model: "other" } };
+      yield* verify(wrongModel, requested).pipe(Effect.flip);
+      yield* verify(
+        { ...requested, mode: "council", peerThreadId: ThreadId.make("peer") },
+        requested,
+      ).pipe(Effect.flip);
+      yield* verify(requested, null).pipe(Effect.flip);
+      yield* verify(requested, requested);
+      yield* verify(null, null);
+      yield* verify(undefined, requested, requested);
+      yield* verify(requested, null, null);
+      yield* verify(requested, requested, wrongModel).pipe(Effect.flip);
+    }).pipe(Effect.provide(layerTestCrypto)),
+  );
+
   it.effect("distinguishes sending a selected queued message from resuming queue order", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

@@ -6,6 +6,7 @@ import {
   CheckpointScopeId,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
+  OrchestrationV2DispatchCommandError,
   WS_METHODS,
   type ChatAttachment,
   MessageId,
@@ -625,6 +626,28 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
           ? {}
           : { linkedPullRequest: input.linkedPullRequest }),
       });
+    }
+    if (input.collaboration !== undefined) {
+      const requested = input.collaboration;
+      // Older servers acknowledge unknown metadata fields without applying them.
+      const saved =
+        result?.savedCollaboration === undefined
+          ? (yield* getProjection(input.threadId)).thread.collaboration
+          : result.savedCollaboration;
+      if (
+        saved?.mode !== requested?.mode ||
+        saved?.model.instanceId !== requested?.model.instanceId ||
+        saved?.model.model !== requested?.model.model
+      ) {
+        return yield* new OrchestrationV2DispatchCommandError({
+          commandId,
+          commandType: "thread.metadata.update",
+          message:
+            saved == null
+              ? "Collaboration is still off. Check that this thread’s server has finished updating, then choose the model again."
+              : "The server saved a different collaboration setting. Check Thread Details before sending.",
+        });
+      }
     }
     if (input.modelSelection !== undefined) {
       result = yield* dispatch({

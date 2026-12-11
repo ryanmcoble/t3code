@@ -1,3 +1,7 @@
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { ThreadTasksPanel } from "./ThreadTasksPanel";
 import { ThreadMemoryStatus } from "./ThreadMemoryStatus";
 import { useAtomValue } from "@effect/atom-react";
@@ -34,14 +38,25 @@ export function ThreadCollaborationControl({
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ThreadCollaborationSelection["mode"]>("council");
   const update = useAtomCommand(threadEnvironment.updateMetadata, "Update collaboration mode");
   const save = async (selection: ThreadCollaborationSelection | null) => {
+    if (saving) return;
+    setError(null);
     setSaving(true);
     const result = await update({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId, collaboration: selection },
     }).finally(() => setSaving(false));
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const cause = squashAtomCommandFailure(result);
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Unable to confirm the collaboration setting. Check the connection and try again.",
+      );
+    }
     if (result._tag === "Success") setOpen(false);
   };
   if (!thread) return null;
@@ -72,6 +87,7 @@ export function ThreadCollaborationControl({
             <ListActionRow
               label={`Collaboration · ${collaboration ? label + " · " + collaboration.model.model : "Off"}`}
               onPress={() => {
+                setError(null);
                 setMode(collaboration?.mode ?? "council");
                 setOpen(true);
               }}
@@ -93,7 +109,13 @@ export function ThreadCollaborationControl({
         </ScrollView>
       ) : null}
       {open ? (
-        <Modal visible animationType="slide" onRequestClose={() => setOpen(false)}>
+        <Modal
+          visible
+          animationType="slide"
+          onRequestClose={() => {
+            if (!saving) setOpen(false);
+          }}
+        >
           <SafeAreaProvider style={{ flex: 1 }}>
             <SafeAreaView style={{ flex: 1 }}>
               <View className="flex-1 bg-screen">
@@ -101,7 +123,10 @@ export function ThreadCollaborationControl({
                 <ListActionRow
                   label={mode === "council" ? "Council peer · selected" : "Council peer"}
                   disabled={saving}
-                  onPress={() => setMode("council")}
+                  onPress={() => {
+                    setError(null);
+                    setMode("council");
+                  }}
                 />
                 <ListActionRow
                   label={
@@ -110,13 +135,27 @@ export function ThreadCollaborationControl({
                       : "Orchestration worker"
                   }
                   disabled={saving}
-                  onPress={() => setMode("orchestration")}
+                  onPress={() => {
+                    setError(null);
+                    setMode("orchestration");
+                  }}
                 />
                 <Text className="px-4 py-2 text-xs text-foreground-muted">
                   {mode === "council"
-                    ? "Choose a peer. Use Lead for attachments and context."
-                    : "Choose a worker for delegated tasks."}
+                    ? "Tap a model to turn on Council. Use Lead for attachments and context."
+                    : "Tap a worker model to turn on Orchestration."}
                 </Text>
+                {saving ? (
+                  <Text className="px-4 py-2 text-xs text-foreground-muted">Saving mode…</Text>
+                ) : null}
+                {error ? (
+                  <Text
+                    accessibilityRole="alert"
+                    className="px-4 py-2 text-sm text-danger-foreground"
+                  >
+                    {error}
+                  </Text>
+                ) : null}
                 <ScrollView className="flex-1">
                   {providers
                     .filter(
@@ -155,7 +194,7 @@ export function ThreadCollaborationControl({
                     onPress={() => void save(null)}
                   />
                 ) : null}
-                <ListActionRow label="Close" onPress={() => setOpen(false)} />
+                <ListActionRow label="Close" disabled={saving} onPress={() => setOpen(false)} />
               </View>
             </SafeAreaView>
           </SafeAreaProvider>
