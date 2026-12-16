@@ -1,5 +1,5 @@
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadFolder } from "@t3tools/contracts";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
@@ -54,6 +54,8 @@ export function useThreadListV2(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  readonly threadFolders?: ReadonlyArray<ThreadFolder>;
+  readonly toggledFolderKeys?: ReadonlySet<string>;
 }) {
   const { threads, workingShelfEnabled } = input;
   // A thread can stop working when the threads change, or when its exit grace expires.
@@ -158,6 +160,14 @@ export function useThreadListV2(input: {
     settledCount: layout.settledCount,
     settledShelfExpanded: input.settledShelfExpanded,
     settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+    ...(input.threadFolders === undefined ? {} : { folders: input.threadFolders }),
+    ...(input.toggledFolderKeys === undefined
+      ? {}
+      : { toggledFolderKeys: input.toggledFolderKeys }),
+    allFolderThreads: threads
+      .filter((thread) => thread.archivedAt === null)
+      .map((thread) => ({ folderId: thread.folderId ?? null })),
+    isSearching: searchQuery.length > 0,
     snoozeLabelNow: `${input.now.slice(0, 16)}:00.000Z`,
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys,

@@ -65,6 +65,7 @@ import { SidebarFilterButton } from "./sidebar-filter-button";
 import { createSidebarHeaderItems } from "./sidebar-native-header-items";
 import { SidebarNavigationShell } from "./sidebar-navigation-shell";
 import {
+  ThreadListV2FolderRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -165,6 +166,7 @@ function ThreadNavigationSidebarPane(
     unpinThread,
     setThreadAutoSettle,
     moveThread,
+    moveThreadToFolder,
     renameThread,
     regenerateThreadTitle,
   } = useThreadListActions();
@@ -270,9 +272,11 @@ function ThreadNavigationSidebarPane(
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
+    toggledFolderKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
+    toggleThreadFolder,
   } = useThreadListV2ShelfPreferences();
   const now = useThreadListNow(threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
@@ -287,6 +291,7 @@ function ThreadNavigationSidebarPane(
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
+    threadFolders,
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
@@ -316,6 +321,8 @@ function ThreadNavigationSidebarPane(
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey: props.selectedThreadKey ?? null,
+    threadFolders,
+    toggledFolderKeys,
   });
   const listItems: readonly SidebarListItem[] =
     settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
@@ -468,6 +475,7 @@ function ThreadNavigationSidebarPane(
     savedConnectionsById,
     listEnvironments,
     threadSearchMatchByKey,
+    toggledFolderKeys,
     workingShelfEnabled,
   };
   useThreadJumpShortcuts(listItems, handleSelectThread);
@@ -535,6 +543,19 @@ function ThreadNavigationSidebarPane(
           />
         );
       }
+      case "v2-folder":
+        return (
+          <ThreadListV2FolderRow
+            section={item.section}
+            folder={item.folder}
+            depth={item.depth}
+            count={item.count}
+            expanded={item.expanded}
+            aggregateStatus={item.aggregateStatus}
+            pane="sidebar"
+            onToggle={toggleThreadFolder}
+          />
+        );
       case "v2-thread": {
         const thread = item.item.thread;
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
@@ -606,6 +627,9 @@ function ThreadNavigationSidebarPane(
             onUnpinThread={unpinThread}
             onSetThreadAutoSettle={setThreadAutoSettle}
             onMoveThread={moveThread}
+            folderDepth={item.folderDepth}
+            threadFolders={threadFolders}
+            onMoveThreadToFolder={moveThreadToFolder}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}
             simultaneousSwipeGesture={sidebarScrollGesture}

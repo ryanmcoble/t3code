@@ -205,6 +205,10 @@ export function useThreadListActions(): {
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
   ) => Promise<boolean>;
+  readonly moveThreadToFolder: (
+    thread: EnvironmentThreadShell,
+    folderId: EnvironmentThreadShell["folderId"],
+  ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
 } {
@@ -698,6 +702,28 @@ export function useThreadListActions(): {
     return moved;
   };
 
+  const moveThreadToFolder = async (
+    thread: EnvironmentThreadShell,
+    folderId: EnvironmentThreadShell["folderId"],
+  ): Promise<boolean> => {
+    if (!checkThreadOperationPermission(thread, "Could not move thread")) return false;
+    const result = await updateThreadMetadata({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, folderId: folderId ?? null },
+    });
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      Dialog.alert(
+        "Could not move thread",
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "The thread could not be moved to that folder.",
+      );
+      return false;
+    }
+    return true;
+  };
+
   const confirmDeleteThread = (thread: EnvironmentThreadShell) =>
     confirmThreadDeletion(executeAction, thread);
 
@@ -712,6 +738,7 @@ export function useThreadListActions(): {
     unpinThread,
     setThreadAutoSettle,
     moveThread,
+    moveThreadToFolder,
     renameThread,
     regenerateThreadTitle,
   };

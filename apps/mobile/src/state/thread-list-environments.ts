@@ -1,9 +1,11 @@
+import { mergeEnvironmentThreadFolders } from "@t3tools/client-runtime/state/thread-folders";
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ServerConfig,
   type ServerProvider,
+  type ThreadFolder,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -29,6 +31,7 @@ function selectEnvironment(config: ServerConfig) {
     machineKind: resolveEnvironmentMachineKind(config),
     capabilities: config.environment.capabilities,
     snoozePresets: config.settings.snoozePresets,
+    threadFolders: config.settings.threadFolders,
   };
 }
 
@@ -61,13 +64,19 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
   const loadedEnvironmentIds = new Set<EnvironmentId>();
   const autoSettleOptOutEnvironmentIds = new Set<EnvironmentId>();
   const snoozePresetsByEnvironmentId = new Map<EnvironmentId, ListEnvironment["snoozePresets"]>();
-  for (const [id, { providers, machineKind, capabilities, snoozePresets }] of environments) {
+  const folderLists: Array<ReadonlyArray<ThreadFolder>> = [];
+  for (const [
+    id,
+    { providers, machineKind, capabilities, snoozePresets, threadFolders },
+  ] of environments) {
     providersByEnvironmentId.set(id, providers);
     snoozePresetsByEnvironmentId.set(id, snoozePresets);
     machineByEnvironmentId.set(id, machineKind);
     loadedEnvironmentIds.add(id);
     if (capabilities.threadAutoSettleOptOut === true) autoSettleOptOutEnvironmentIds.add(id);
+    if (threadFolders.length > 0) folderLists.push(threadFolders);
   }
+  const threadFolders = mergeEnvironmentThreadFolders(folderLists);
   return {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -79,6 +88,7 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
     activeReorderEnvironmentIds: loadedEnvironmentIds,
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
     snoozePresetsByEnvironmentId,
+    threadFolders,
   };
 }
 
@@ -100,11 +110,15 @@ export function createThreadListEnvironmentsAtom(
       if (prior && JSON.stringify(prior.snoozePresets) === JSON.stringify(selected.snoozePresets)) {
         selected.snoozePresets = prior.snoozePresets;
       }
+      if (prior && JSON.stringify(prior.threadFolders) === JSON.stringify(selected.threadFolders)) {
+        selected.threadFolders = prior.threadFolders;
+      }
       const unchanged =
         prior &&
         prior.providers === selected.providers &&
         prior.machineKind === selected.machineKind &&
         prior.snoozePresets === selected.snoozePresets &&
+        prior.threadFolders === selected.threadFolders &&
         capabilityKeys.every(
           (key) => (prior.capabilities[key] === true) === (selected.capabilities[key] === true),
         );

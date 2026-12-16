@@ -23,7 +23,9 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  ThreadFolderId,
   ThreadId,
+  type ThreadFolder,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -1717,5 +1719,112 @@ describe("Working section beta", () => {
       "v2-settled-shelf",
       "settled",
     ]);
+  });
+
+  it("groups nested folders across active, working, and settled shelves with collapsed status badges", () => {
+    const running = {
+      status: "running" as const,
+      activeRunId: RunId.make("run-working"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "codex" as const,
+      lastError: null,
+      startedAt: NOW,
+      updatedAt: NOW,
+    };
+    const rootId = ThreadFolderId.make("external");
+    const childId = ThreadFolderId.make("eos");
+    const folders: ThreadFolder[] = [
+      { id: rootId, name: "External", parentId: null },
+      { id: childId, name: "EOS", parentId: rootId },
+    ];
+    const threads = [
+      makeThread({
+        id: ThreadId.make("t-active-child"),
+        title: "Needs input",
+        folderId: childId,
+        hasPendingUserInput: true,
+      }),
+      makeThread({
+        id: ThreadId.make("t-ungrouped"),
+        title: "Ungrouped",
+      }),
+      makeThread({
+        id: ThreadId.make("t-working"),
+        title: "Working in EOS",
+        folderId: childId,
+        runtime: running,
+      }),
+      makeThread({
+        id: ThreadId.make("t-settled"),
+        title: "Settled in External",
+        folderId: rootId,
+        settledOverride: "settled",
+        settledAt: NOW,
+      }),
+    ];
+    const layout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      settledShelfExpanded: true,
+    });
+    const expandedItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      workingCount: layout.workingCount,
+      workingShelfExpanded: true,
+      workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+      settledCount: layout.settledCount,
+      settledShelfExpanded: true,
+      settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+      folders,
+      allFolderThreads: threads.map((thread) => ({ folderId: thread.folderId ?? null })),
+    });
+    expect(
+      expandedItems.map((item) =>
+        item.type === "v2-folder"
+          ? `folder:${item.section}:${item.folder.id}:d${item.depth}:${item.expanded ? "open" : "closed"}`
+          : item.type === "v2-thread"
+            ? `thread:${item.item.thread.id}:d${item.folderDepth ?? 0}`
+            : item.type,
+      ),
+    ).toEqual([
+      "folder:active:external:d0:open",
+      "folder:active:eos:d1:open",
+      "thread:t-active-child:d2",
+      "thread:t-ungrouped:d0",
+      "v2-working-shelf",
+      "folder:working:external:d0:open",
+      "folder:working:eos:d1:open",
+      "thread:t-working:d2",
+      "v2-settled-shelf",
+      "folder:settled:external:d0:closed",
+    ]);
+
+    const collapsedItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      workingCount: layout.workingCount,
+      workingShelfExpanded: true,
+      workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+      settledCount: layout.settledCount,
+      settledShelfExpanded: true,
+      settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+      folders,
+      toggledFolderKeys: new Set([rootId]),
+      allFolderThreads: threads.map((thread) => ({ folderId: thread.folderId ?? null })),
+    });
+    const collapsedActiveExternal = collapsedItems.find(
+      (item) => item.type === "v2-folder" && item.key === "v2-folder:active:external",
+    );
+    expect(collapsedActiveExternal).toMatchObject({
+      type: "v2-folder",
+      expanded: false,
+      count: 1,
+      aggregateStatus: "input",
+    });
   });
 });
