@@ -1,4 +1,9 @@
-import { closestCenter, type CollisionDetection, type Modifier } from "@dnd-kit/core";
+import {
+  closestCenter,
+  pointerWithin,
+  type CollisionDetection,
+  type Modifier,
+} from "@dnd-kit/core";
 import { verticalListSortingStrategy, type SortingStrategy } from "@dnd-kit/sortable";
 import {
   resolveSidebarDropTarget,
@@ -33,6 +38,7 @@ export function createSidebarCollisionDetection(
   options: {
     items?: readonly SidebarListItem[];
     activationY?: number | null;
+    prioritizeTarget?: (id: string) => boolean;
   } = {},
 ): CollisionDetection {
   const validity = new Map<string, boolean>();
@@ -40,6 +46,18 @@ export function createSidebarCollisionDetection(
   let previousPointerY = options.activationY;
   let boundarySection: "pinned" | "active" | undefined;
   return (args) => {
+    if (options.prioritizeTarget) {
+      const directHits = pointerWithin(args).filter((collision) => {
+        const id = String(collision.id);
+        if (!options.prioritizeTarget?.(id)) return false;
+        const valid = validity.get(id) ?? isValidTarget(id);
+        validity.set(id, valid);
+        return valid;
+      });
+      if (directHits.length > 0) {
+        return directHits;
+      }
+    }
     let collisions = closestCenter(args);
     const pointer = args.pointerCoordinates;
     const items = options.items;

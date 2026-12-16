@@ -217,6 +217,39 @@ describe("sidebar collision detection", () => {
       }),
     ).toEqual([]);
   });
+
+  it("prioritizes folder drop targets directly under the pointer over nearby rows", () => {
+    const folderId = "thread-folder:active:folder-1";
+    const folderRect = {
+      width: 240,
+      height: 32,
+      top: 140,
+      bottom: 172,
+      left: 0,
+      right: 240,
+    };
+    const base = collisionArgs();
+    const args: Parameters<ReturnType<typeof createSidebarCollisionDetection>>[0] = {
+      ...base,
+      pointerCoordinates: { x: 100, y: 155 },
+      droppableContainers: [
+        ...base.droppableContainers,
+        {
+          id: folderId,
+          key: folderId,
+          disabled: false,
+          data: { current: {} },
+          node: { current: null },
+          rect: { current: folderRect },
+        },
+      ],
+      droppableRects: new Map([...base.droppableRects.entries(), [folderId, folderRect]]),
+    };
+    const detector = createSidebarCollisionDetection((id) => id === folderId || id === "blocked", {
+      prioritizeTarget: (id) => id.startsWith("thread-folder:"),
+    });
+    expect(detector(args).map((collision) => collision.id)).toEqual([folderId]);
+  });
 });
 
 describe("sidebar drag projection", () => {

@@ -2129,6 +2129,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (source === undefined) return createSidebarCollisionDetection(() => false);
     return createSidebarCollisionDetection(
       (id) => {
+        if (parseThreadFolderDropId(id) !== null) return true;
         const target = resolveSidebarDropTarget(sidebarListItems, draggedThreadKey, id);
         if (target === null) return false;
         return (
@@ -2152,6 +2153,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       {
         items: sidebarListItems,
         activationY: dragActivationY ?? null,
+        prioritizeTarget: (id) => parseThreadFolderDropId(id) !== null,
       },
     );
   })();
@@ -2192,19 +2194,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeThread = threadByKey.get(activeKey);
     const folderDrop = overId ? parseThreadFolderDropId(overId) : null;
     if (folderDrop && activeThread !== undefined && activeSection !== undefined) {
-      if (!checkThreadOperations([activeThread])) return;
-      const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+      const selectedKeys = useThreadSelectionStore.getState().selectedThreadKeys;
+      const draggedKeys = selectedKeys.has(activeKey) ? [...selectedKeys] : [activeKey];
+      const draggedThreads = draggedKeys.flatMap((key) => {
+        const candidate = threadByKey.get(key);
+        return candidate !== undefined ? [candidate] : [];
+      });
+      if (draggedThreads.length === 0 || !checkThreadOperations(draggedThreads)) return;
+      const refsToAssign = draggedThreads
+        .filter((thread) => thread.folderId !== folderDrop.folderId)
+        .map((thread) => scopeThreadRef(thread.environmentId, thread.id));
+      const allRefs = draggedThreads.map((thread) =>
+        scopeThreadRef(thread.environmentId, thread.id),
+      );
       void (async () => {
-        if (activeThread.folderId !== folderDrop.folderId) {
-          await assignThreadsToFolder([threadRef], folderDrop.folderId);
+        if (refsToAssign.length > 0) {
+          await assignThreadsToFolder(refsToAssign, folderDrop.folderId);
         }
-        if (folderDrop.section === "settled" && activeSection !== "settled") {
-          attemptSettle(threadRef);
-        } else if (folderDrop.section === "active" && activeSection === "settled") {
-          attemptUnsettle(threadRef);
-        } else if (folderDrop.section === "pinned" && activeSection !== "pinned") {
-          void pinThread(threadRef);
+        for (const thread of draggedThreads) {
+          const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+          const threadSection = sectionByThreadKey.get(threadKey);
+          const ref = scopeThreadRef(thread.environmentId, thread.id);
+          if (folderDrop.section === "settled" && threadSection !== "settled") {
+            attemptSettle(ref);
+          } else if (folderDrop.section === "active" && threadSection === "settled") {
+            attemptUnsettle(ref);
+          } else if (folderDrop.section === "pinned" && threadSection !== "pinned") {
+            void pinThread(ref);
+          }
         }
+        if (allRefs.length > 1) clearSelection();
       })();
       return;
     }

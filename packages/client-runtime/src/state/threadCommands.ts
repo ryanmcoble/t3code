@@ -441,5 +441,9 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       activeOrderKey: input.orderKey,
     })),
+    updateMetadata: optimistic.wrap(commands.updateMetadata, (thread, input) => ({
+      ...thread,
+      ...(input.folderId === undefined ? {} : { folderId: input.folderId }),
+    })),
   };
 }
