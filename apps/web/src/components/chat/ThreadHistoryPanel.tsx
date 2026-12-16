@@ -4,7 +4,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { isCouncilPeerThreadId, MAX_THREAD_HISTORY_SOURCES } from "@t3tools/shared/council";
+import {
+  councilPeersOf,
+  isCouncilPeerThreadId,
+  MAX_THREAD_HISTORY_SOURCES,
+} from "@t3tools/shared/council";
 import { XIcon } from "lucide-react";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import type { ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
@@ -13,10 +17,12 @@ import {
   useQuietThreadShell,
   useThreadShellsForProjectRefs,
 } from "~/state/entities";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { MergeThreadsPickerDialog, type MergeCandidate } from "../MergeThreadsDialog";
 import { Button } from "../ui/button";
-import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 export function ThreadHistoryPanel({
@@ -34,15 +40,49 @@ export function ThreadHistoryPanel({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const thread = useQuietThreadProjection(threadRef)?.projection.thread;
+  const shells = useThreadShellsForProjectRefs([
+    { environmentId: threadRef.environmentId, projectId },
+  ]);
+  const folders = useEnvironmentSettings(
+    threadRef.environmentId,
+    (settings) => settings.threadFolders,
+  );
   const update = useAtomCommand(threadEnvironment.updateMetadata, "Merge threads");
   if (!thread) return null;
-  const councilPeer =
-    thread.collaboration?.mode === "council" ? thread.collaboration.peerThreadId : null;
-  // The Council partner is managed by Collaboration, not listed as merged history.
-  const sources = (thread.importedHistorySources ?? []).filter(
-    (source) => source.threadId !== councilPeer && !isCouncilPeerThreadId(source.threadId),
+
+  const councilPeerIds = new Set(
+    thread.collaboration?.mode === "council"
+      ? councilPeersOf(thread.collaboration).map((peer) => peer.peerThreadId)
+      : [],
   );
+  const folderNameById = new Map(folders.map((folder) => [folder.id, folder.name] as const));
+
+  // Council partners are managed by Collaboration, not listed as merged history.
+  const sources = (thread.importedHistorySources ?? []).filter(
+    (source) => !councilPeerIds.has(source.threadId) && !isCouncilPeerThreadId(source.threadId),
+  );
+  const mergedIds = sources.map((source) => source.threadId);
   const canMerge = canOperate && !isCouncilPeerThreadId(threadRef.threadId);
+
+  const candidates: ReadonlyArray<MergeCandidate> = shells
+    .filter(
+      (candidate) =>
+        candidate.id !== threadRef.threadId &&
+        !councilPeerIds.has(candidate.id) &&
+        !isCouncilPeerThreadId(candidate.id) &&
+        candidate.archivedAt === null &&
+        candidate.lineage.relationshipToParent !== "subagent" &&
+        candidate.latestRun !== null,
+    )
+    .map((candidate) => ({
+      id: candidate.id,
+      title: candidate.title,
+      branch: candidate.branch,
+      folderName: candidate.folderId ? (folderNameById.get(candidate.folderId) ?? null) : null,
+      settled: candidate.settledOverride === "settled",
+      alreadyMerged: mergedIds.includes(candidate.id),
+    }));
+
   const save = async (historySources: {
     readonly add?: ReadonlyArray<ThreadId>;
     readonly remove?: ReadonlyArray<ThreadId>;
@@ -61,6 +101,7 @@ export function ThreadHistoryPanel({
     }
     return result._tag === "Success";
   };
+
   if (!onFork && !canMerge && sources.length === 0) return null;
   return (
     <ThreadDetailsSection headingId="thread-details-history" title="History" showHeading={false}>
@@ -79,77 +120,71 @@ export function ThreadHistoryPanel({
           </ul>
         </div>
       ) : null}
-      {error ? (
+      {error && dialog === null ? (
         <p className="px-3 py-1 text-xs text-destructive" role="alert">
           {error}
         </p>
       ) : null}
       <div className="flex flex-wrap gap-1 px-1">
         {canMerge ? (
-          <Dialog
-            open={dialog === "merge"}
-            onOpenChange={(open) => setDialog(open ? "merge" : null)}
-          >
-            <DialogTrigger render={<Button size="xs" variant="ghost" disabled={saving} />}>
+          <>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => {
+                setError(null);
+                setDialog("merge");
+              }}
+            >
               Merge threads into this…
-            </DialogTrigger>
-            <DialogPopup>
-              <DialogTitle>Merge threads into this one</DialogTitle>
-              <DialogDescription>
-                The threads you choose move into this one and leave the sidebar. On your next
-                message, the agent gets their saved conversations and can search them. Restore a
-                merged thread here anytime.
-              </DialogDescription>
-              {dialog === "merge" ? (
-                <HistoryChoices
-                  threadRef={threadRef}
-                  projectId={projectId}
-                  exclude={councilPeer}
-                  merged={sources.map((source) => source.threadId)}
-                  limit={MAX_THREAD_HISTORY_SOURCES}
-                  action={saving ? "Merging…" : "Merge threads"}
-                  disabled={saving}
-                  onSubmit={async (ids) => {
-                    if (await save({ add: ids, merge: true })) setDialog(null);
-                  }}
-                />
-              ) : null}
-              {dialog === "merge" && error ? (
-                <p className="text-sm text-destructive" role="alert">
-                  {error}
-                </p>
-              ) : null}
-            </DialogPopup>
-          </Dialog>
+            </Button>
+            <MergeThreadsPickerDialog
+              open={dialog === "merge"}
+              title="Merge threads into this one"
+              description="The threads you choose move into this one and leave the sidebar. On your next message, the agent gets their saved conversations and can search them. Restore a merged thread here anytime."
+              candidates={candidates}
+              mergedIds={mergedIds}
+              limit={MAX_THREAD_HISTORY_SOURCES}
+              actionLabel="Merge threads"
+              submitting={saving}
+              error={error}
+              onOpenChange={(open) => setDialog(open ? "merge" : null)}
+              onSubmit={(ids) => {
+                void save({ add: ids, merge: true }).then((ok) => {
+                  if (ok) setDialog(null);
+                });
+              }}
+            />
+          </>
         ) : null}
         {onFork ? (
-          <Dialog open={dialog === "fork"} onOpenChange={(open) => setDialog(open ? "fork" : null)}>
-            <DialogTrigger render={<Button size="xs" variant="ghost" />}>
+          <>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setError(null);
+                setDialog("fork");
+              }}
+            >
               Fork with history…
-            </DialogTrigger>
-            <DialogPopup>
-              <DialogTitle>Fork with history</DialogTitle>
-              <DialogDescription>
-                Choose up to four additional threads from this project. Their saved conversations
-                provide context. The new thread starts from this thread's workspace.
-              </DialogDescription>
-              {dialog === "fork" ? (
-                <HistoryChoices
-                  threadRef={threadRef}
-                  projectId={projectId}
-                  exclude={councilPeer}
-                  merged={[]}
-                  limit={4}
-                  action="Create fork"
-                  disabled={false}
-                  onSubmit={(ids) => {
-                    setDialog(null);
-                    void onFork(ids);
-                  }}
-                />
-              ) : null}
-            </DialogPopup>
-          </Dialog>
+            </Button>
+            <MergeThreadsPickerDialog
+              open={dialog === "fork"}
+              title="Fork with history"
+              description="Choose up to four additional threads from this project. Their saved conversations provide context. The new thread starts from this thread's workspace."
+              candidates={candidates}
+              mergedIds={[]}
+              limit={4}
+              actionLabel="Create fork"
+              onOpenChange={(open) => setDialog(open ? "fork" : null)}
+              onSubmit={(ids) => {
+                setDialog(null);
+                void onFork(ids);
+              }}
+            />
+          </>
         ) : null}
       </div>
     </ThreadDetailsSection>
@@ -177,88 +212,25 @@ function ImportedHistoryLink({
         {title}
       </Link>
       {onRemove ? (
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={`Restore ${title}`}
-          title="Restore this thread to the sidebar. History already sent stays here."
-          disabled={disabled}
-          onClick={onRemove}
-        >
-          <XIcon aria-hidden />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={`Restore ${title}`}
+                disabled={disabled}
+                onClick={onRemove}
+              />
+            }
+          >
+            <XIcon aria-hidden />
+          </TooltipTrigger>
+          <TooltipPopup side="left">
+            Restore this thread to the sidebar. History already sent stays here.
+          </TooltipPopup>
+        </Tooltip>
       ) : null}
     </li>
-  );
-}
-
-function HistoryChoices({
-  threadRef,
-  projectId,
-  exclude,
-  merged,
-  limit,
-  action,
-  disabled,
-  onSubmit,
-}: {
-  readonly threadRef: ScopedThreadRef;
-  readonly projectId: ProjectId;
-  readonly exclude: ThreadId | null;
-  readonly merged: ReadonlyArray<ThreadId>;
-  readonly limit: number;
-  readonly action: string;
-  readonly disabled: boolean;
-  readonly onSubmit: (ids: ReadonlyArray<ThreadId>) => void;
-}) {
-  const shells = useThreadShellsForProjectRefs([
-    { environmentId: threadRef.environmentId, projectId },
-  ]);
-  const [selected, setSelected] = useState<ReadonlyArray<ThreadId>>([]);
-  const candidates = shells.filter(
-    (thread) =>
-      thread.id !== threadRef.threadId &&
-      thread.id !== exclude &&
-      !isCouncilPeerThreadId(thread.id) &&
-      thread.archivedAt === null &&
-      thread.lineage.relationshipToParent !== "subagent" &&
-      thread.latestRun !== null,
-  );
-  // Re-merging a source refreshes it without taking another slot.
-  const used = merged.length + selected.filter((id) => !merged.includes(id)).length;
-  return (
-    <div className="space-y-3">
-      <div className="max-h-60 space-y-1 overflow-auto">
-        {candidates.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No other threads with saved work.</p>
-        ) : (
-          candidates.map((thread) => (
-            <label key={thread.id} className="flex items-center gap-2 rounded-md px-2 py-1 text-sm">
-              <input
-                type="checkbox"
-                checked={selected.includes(thread.id)}
-                disabled={
-                  !selected.includes(thread.id) && !merged.includes(thread.id) && used >= limit
-                }
-                onChange={(event) =>
-                  setSelected(
-                    event.target.checked
-                      ? [...selected, thread.id]
-                      : selected.filter((id) => id !== thread.id),
-                  )
-                }
-              />
-              <span className="min-w-0 truncate">{thread.title}</span>
-              {merged.includes(thread.id) ? (
-                <span className="shrink-0 text-xs text-muted-foreground">Merged</span>
-              ) : null}
-            </label>
-          ))
-        )}
-      </div>
-      <Button disabled={disabled || selected.length === 0} onClick={() => onSubmit(selected)}>
-        {action}
-      </Button>
-    </div>
   );
 }

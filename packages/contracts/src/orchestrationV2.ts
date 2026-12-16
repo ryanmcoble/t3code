@@ -453,8 +453,17 @@ export const ThreadChecklist = Schema.Struct({
 export const ThreadCollaborationSelection = Schema.Struct({
   mode: Schema.Literals(["council", "orchestration"]),
   model: ModelSelection,
+  models: Schema.optionalKey(
+    Schema.Array(ModelSelection).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+  ),
 });
 export type ThreadCollaborationSelection = typeof ThreadCollaborationSelection.Type;
+
+export const ThreadCollaborationCouncilPeer = Schema.Struct({
+  model: ModelSelection,
+  peerThreadId: ThreadId,
+});
+export type ThreadCollaborationCouncilPeer = typeof ThreadCollaborationCouncilPeer.Type;
 
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
@@ -491,8 +500,13 @@ export const OrchestrationV2AppThread = Schema.Struct({
           mode: Schema.Literal("council"),
           model: ModelSelection,
           peerThreadId: ThreadId,
+          peers: Schema.optionalKey(Schema.Array(ThreadCollaborationCouncilPeer)),
         }),
-        Schema.Struct({ mode: Schema.Literal("orchestration"), model: ModelSelection }),
+        Schema.Struct({
+          mode: Schema.Literal("orchestration"),
+          model: ModelSelection,
+          models: Schema.optionalKey(Schema.Array(ModelSelection)),
+        }),
       ]),
     ),
   ),

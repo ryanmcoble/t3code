@@ -1,12 +1,28 @@
 import { Link } from "@tanstack/react-router";
-import type { ScopedThreadRef, ThreadCollaborationSelection } from "@t3tools/contracts";
-import { isCouncilPeerThreadId } from "@t3tools/shared/council";
-import { ChevronRightIcon, UsersIcon } from "lucide-react";
+import type {
+  ModelSelection,
+  ScopedThreadRef,
+  ThreadCollaborationSelection,
+} from "@t3tools/contracts";
+import {
+  collaborationModels,
+  councilPeersOf,
+  formatModelSelectionOptions,
+  isCouncilPeerThreadId,
+  MAX_COLLABORATION_MODELS,
+} from "@t3tools/shared/council";
+import { ChevronRightIcon, ExternalLinkIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { useQuietThreadProjection } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
-import { CollaborationModelPicker, useSaveCollaboration } from "./CollaborationModelPicker";
+import { Button } from "../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  buildCollaborationSelection,
+  CollaborationModelPicker,
+  useSaveCollaboration,
+} from "./CollaborationModelPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 type Mode = ThreadCollaborationSelection["mode"];
@@ -15,8 +31,9 @@ const labels = { council: "Council", orchestration: "Orchestration", off: "Off" 
 export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const thread = useQuietThreadProjection(threadRef)?.projection.thread;
   const collaboration = thread?.collaboration;
-  // A mode chosen in the menu waits here until its model is picked.
-  const [picking, setPicking] = useState<Mode | null>(null);
+  // A mode chosen in the menu waits here until its first model is picked.
+  const [pickingMode, setPickingMode] = useState<Mode | null>(null);
+  const [addingAnother, setAddingAnother] = useState(false);
   const { save, saving, error, setError } = useSaveCollaboration(threadRef);
   if (!thread) return null;
   if (isCouncilPeerThreadId(threadRef.threadId)) {
@@ -33,7 +50,24 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
       </ThreadDetailsSection>
     );
   }
-  const mode = picking ?? collaboration?.mode ?? "off";
+  const mode = pickingMode ?? collaboration?.mode ?? "off";
+  const savedModels = collaboration ? collaborationModels(collaboration) : [];
+  const councilPeers = collaboration?.mode === "council" ? councilPeersOf(collaboration) : [];
+  const roleLabel = mode === "council" ? "Peer" : "Worker";
+
+  const summaryDetail = (() => {
+    if (!collaboration || savedModels.length === 0) return "";
+    if (savedModels.length === 1) {
+      const only = savedModels[0]!;
+      const opts = formatModelSelectionOptions(only);
+      return opts ? ` · ${only.model} (${opts})` : ` · ${only.model}`;
+    }
+    return ` · ${savedModels.length} ${collaboration.mode === "council" ? "peers" : "workers"}`;
+  })();
+
+  const saveModels = (nextMode: Mode, nextModels: ReadonlyArray<ModelSelection>) =>
+    save(buildCollaborationSelection(nextMode, nextModels));
+
   return (
     <ThreadDetailsSection
       headingId="thread-details-collaboration"
@@ -46,105 +80,226 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
           Collaboration{" "}
           <span className="truncate text-muted-foreground">
             · {labels[collaboration?.mode ?? "off"]}
-            {collaboration ? ` · ${collaboration.model.model}` : ""}
+            {summaryDetail}
           </span>
           <ChevronRightIcon
             className="ml-auto size-3.5 shrink-0 group-open/collab:rotate-90"
             aria-hidden
           />
         </summary>
-        <div
-          data-thread-collaboration-settings
-          className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2 px-2 py-1.5 text-xs"
-        >
-          <span>Mode</span>
-          <Select<Mode | "off">
-            value={mode}
-            disabled={saving}
-            onValueChange={(value) => {
-              setError(null);
-              if (value === "off") {
-                setPicking(null);
-                if (collaboration) void save(null);
-              } else if (value && value !== collaboration?.mode) {
-                setPicking(value);
-              } else {
-                setPicking(null);
-              }
-            }}
-          >
-            <SelectTrigger size="compact" aria-label="Collaboration mode">
-              {labels[mode]}
-            </SelectTrigger>
-            <SelectPopup>
-              <SelectItem value="off">Off</SelectItem>
-              <SelectItem value="council">Council</SelectItem>
-              <SelectItem value="orchestration">Orchestration</SelectItem>
-            </SelectPopup>
-          </Select>
-          {mode !== "off" ? (
-            <>
-              <span>{mode === "council" ? "Peer" : "Worker"}</span>
+        <div data-thread-collaboration-settings className="grid gap-2 px-2 py-1.5 text-xs">
+          <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2">
+            <span>Mode</span>
+            <Select<Mode | "off">
+              value={mode}
+              disabled={saving}
+              onValueChange={(value) => {
+                setError(null);
+                setAddingAnother(false);
+                if (value === "off") {
+                  setPickingMode(null);
+                  if (collaboration) void save(null);
+                } else if (value && value !== collaboration?.mode) {
+                  setPickingMode(value);
+                } else {
+                  setPickingMode(null);
+                }
+              }}
+            >
+              <SelectTrigger size="compact" aria-label="Collaboration mode">
+                {labels[mode]}
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="council">Council</SelectItem>
+                <SelectItem value="orchestration">Orchestration</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+
+          {mode !== "off" && pickingMode !== null ? (
+            <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2">
+              <span>{roleLabel}</span>
               <div className="min-w-0">
                 <CollaborationModelPicker
-                  key={picking ?? "saved"}
+                  key={pickingMode}
                   threadRef={threadRef}
                   projectId={thread.projectId}
-                  mode={mode}
-                  value={picking ? null : (collaboration?.model ?? null)}
+                  mode={pickingMode}
+                  value={null}
                   fallback={thread.modelSelection}
                   disabled={saving}
                   compact
-                  {...(picking
-                    ? {
-                        // Open straight away so choosing a mode flows into choosing its model.
-                        open: true,
-                        onOpenChange: (open: boolean) => {
-                          if (!open && !saving) setPicking(null);
-                        },
-                      }
-                    : {})}
+                  showOptions={false}
+                  open
+                  onOpenChange={(open) => {
+                    if (!open && !saving) setPickingMode(null);
+                  }}
                   onSelect={(model) => {
-                    void save({ mode, model }).then((saved) => {
-                      if (saved) setPicking(null);
+                    void saveModels(pickingMode, [model]).then((saved) => {
+                      if (saved) setPickingMode(null);
                     });
                   }}
                 />
               </div>
-            </>
+            </div>
           ) : null}
+
+          {mode !== "off" && pickingMode === null ? (
+            <div className="grid gap-2">
+              {(() => {
+                const seenKeys = new Map<string, number>();
+                return savedModels.map((entry, index) => {
+                  const peer = councilPeers[index];
+                  const base =
+                    peer?.peerThreadId ??
+                    `${entry.instanceId}:${entry.model}:${JSON.stringify(entry.options ?? [])}`;
+                  const occurrence = (seenKeys.get(base) ?? 0) + 1;
+                  seenKeys.set(base, occurrence);
+                  const rowKey = `${base}#${occurrence}`;
+                  return (
+                    <div
+                      key={rowKey}
+                      className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-start gap-2"
+                    >
+                      <span className="pt-1.5 text-muted-foreground">
+                        {savedModels.length > 1 ? `${roleLabel} ${index + 1}` : roleLabel}
+                      </span>
+                      <div className="min-w-0">
+                        <CollaborationModelPicker
+                          threadRef={threadRef}
+                          projectId={thread.projectId}
+                          mode={mode}
+                          value={entry}
+                          fallback={thread.modelSelection}
+                          disabled={saving}
+                          compact
+                          onSelect={(nextModel) => {
+                            const nextModels = savedModels.map((existing, idx) =>
+                              idx === index ? nextModel : existing,
+                            );
+                            void saveModels(mode, nextModels);
+                          }}
+                        />
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                        {peer ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Link
+                                  to="/$environmentId/$threadId"
+                                  params={buildThreadRouteParams({
+                                    ...threadRef,
+                                    threadId: peer.peerThreadId,
+                                  })}
+                                  aria-label={`Open ${roleLabel.toLowerCase()} ${index + 1} thread`}
+                                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                />
+                              }
+                            >
+                              <ExternalLinkIcon className="size-3" aria-hidden />
+                            </TooltipTrigger>
+                            <TooltipPopup side="top">Open peer thread</TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                        {savedModels.length > 1 ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={saving}
+                                  aria-label={`Remove ${roleLabel.toLowerCase()} ${index + 1}`}
+                                  onClick={() => {
+                                    const nextModels = savedModels.filter(
+                                      (_, idx) => idx !== index,
+                                    );
+                                    void saveModels(mode, nextModels);
+                                  }}
+                                />
+                              }
+                            >
+                              <XIcon className="size-3" aria-hidden />
+                            </TooltipTrigger>
+                            <TooltipPopup side="top">
+                              Remove {roleLabel.toLowerCase()} {index + 1}
+                            </TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+
+              {addingAnother ? (
+                <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2">
+                  <span className="text-muted-foreground">
+                    {roleLabel} {savedModels.length + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <CollaborationModelPicker
+                      threadRef={threadRef}
+                      projectId={thread.projectId}
+                      mode={mode}
+                      value={null}
+                      fallback={thread.modelSelection}
+                      disabled={saving}
+                      compact
+                      showOptions={false}
+                      open
+                      onOpenChange={(open) => {
+                        if (!open && !saving) setAddingAnother(false);
+                      }}
+                      onSelect={(nextModel) => {
+                        void saveModels(mode, [...savedModels, nextModel]).then((saved) => {
+                          if (saved) setAddingAnother(false);
+                        });
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : savedModels.length < MAX_COLLABORATION_MODELS ? (
+                <div className="pl-16">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => setAddingAnother(true)}
+                  >
+                    <PlusIcon className="size-3" aria-hidden />
+                    Add {roleLabel.toLowerCase()}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {saving ? (
-            <p role="status" className="col-span-2 text-muted-foreground">
+            <p role="status" className="text-muted-foreground">
               Saving…
             </p>
           ) : null}
           {error ? (
-            <p className="col-span-2 text-destructive" role="alert">
+            <p className="text-destructive" role="alert">
               {error}
             </p>
           ) : null}
-          {mode === "council" && !picking ? (
-            <p className="col-span-2 text-muted-foreground">
-              Both models get each message unless you choose Lead or Peer in the composer. Changing
-              the peer starts a fresh peer with this thread's history.
+          {mode === "council" && !pickingMode ? (
+            <p className="text-muted-foreground">
+              All models get each message unless you address @lead, @peer, or @peer1-@peer
+              {Math.max(2, savedModels.length)}. Adding a peer keeps existing peers running.
             </p>
           ) : null}
-          {mode === "orchestration" && !picking ? (
-            <p className="col-span-2 text-muted-foreground">
-              Your current model stays in charge and delegates tasks to this worker.
+          {mode === "orchestration" && !pickingMode ? (
+            <p className="text-muted-foreground">
+              Your current model stays in charge and can delegate tasks to any configured worker
+              using its selected model options.
             </p>
-          ) : null}
-          {collaboration?.mode === "council" && !picking ? (
-            <Link
-              to="/$environmentId/$threadId"
-              params={buildThreadRouteParams({
-                ...threadRef,
-                threadId: collaboration.peerThreadId,
-              })}
-              className="col-start-2 text-muted-foreground hover:underline"
-            >
-              Open peer thread
-            </Link>
           ) : null}
         </div>
       </details>

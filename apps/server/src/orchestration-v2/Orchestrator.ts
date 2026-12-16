@@ -1,9 +1,13 @@
 import {
+  collaborationModels,
+  collaborationSelectionModels,
   comparableCouncilPair,
   councilComparisonId,
   councilPeerMessageId,
+  councilPeersOf,
   isCouncilPeerThreadId,
   MAX_THREAD_HISTORY_SOURCES,
+  sameModelSelection,
 } from "@t3tools/shared/council";
 import type {
   GuestShareId,
@@ -3429,7 +3433,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             isCouncilPeerThreadId(threadId) ||
             (thread.collaboration?.mode === "council" &&
-              thread.collaboration.peerThreadId === threadId)
+              councilPeersOf(thread.collaboration).some((peer) => peer.peerThreadId === threadId))
           ) {
             return yield* refuse("Council peers can't be merged. Turn Council off first.");
           }
@@ -3485,55 +3489,98 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Finish or stop the current work before changing collaboration mode.",
         });
       }
+      const selectedModels = selection ? collaborationSelectionModels(selection) : [];
       collaboration =
-        selection?.mode === "orchestration"
-          ? { mode: "orchestration", model: selection.model }
+        selection?.mode === "orchestration" && selectedModels.length > 0
+          ? {
+              mode: "orchestration",
+              model: selectedModels[0]!,
+              models: [...selectedModels],
+            }
           : null;
-      if (selection?.mode === "council") {
-        const peerThreadId = ThreadId.make(`council-peer:${command.commandId}`);
+      const previousPeers =
+        thread.collaboration?.mode === "council" ? councilPeersOf(thread.collaboration) : [];
+      if (selection?.mode === "council" && selectedModels.length > 0) {
         const source = latestImportableRun(records.runs) ?? null;
-        yield* dispatchThreadCreate(
-          {
-            type: "thread.create",
-            commandId: command.commandId,
-            threadId: peerThreadId,
-            projectId: thread.projectId,
-            title: `Council peer · ${thread.title}`,
-            modelSelection: selection.model,
-            // The peer works under the lead's permissions; its approvals would otherwise stall
-            // in a thread the user isn't watching.
-            runtimeMode: thread.runtimeMode,
-            interactionMode: thread.interactionMode,
-            branch: thread.branch,
-            worktreePath: thread.worktreePath,
-            createdBy: "user",
-            creationSource: "server",
-          },
-          events,
-        );
-        if (source !== null) {
-          const peer = yield* getProjectionWithPendingEvents(peerThreadId, events);
-          yield* emit(
-            events,
-            command,
-          )({
-            type: "thread.metadata-updated",
-            threadId: peerThreadId,
-            occurredAt: yield* DateTime.now,
-            payload: {
-              ...peer.thread,
-              importedHistorySources: [{ threadId: thread.id, runId: source.id }],
+        const reusableByIndex = new Set<number>();
+        const nextPeers: Array<{
+          readonly model: (typeof selectedModels)[number];
+          readonly peerThreadId: ThreadId;
+        }> = [];
+        for (const [index, selectedModel] of selectedModels.entries()) {
+          const matchedIndex = previousPeers.findIndex(
+            (existing, candidateIndex) =>
+              !reusableByIndex.has(candidateIndex) &&
+              sameModelSelection(existing.model, selectedModel),
+          );
+          if (matchedIndex >= 0) {
+            reusableByIndex.add(matchedIndex);
+            nextPeers.push(previousPeers[matchedIndex]!);
+            continue;
+          }
+          const peerThreadId = ThreadId.make(
+            index === 0
+              ? `council-peer:${command.commandId}`
+              : `council-peer:${command.commandId}:${index}`,
+          );
+          yield* dispatchThreadCreate(
+            {
+              type: "thread.create",
+              commandId:
+                index === 0 ? command.commandId : CommandId.make(`${command.commandId}:${index}`),
+              threadId: peerThreadId,
+              projectId: thread.projectId,
+              title:
+                selectedModels.length === 1
+                  ? `Council peer · ${thread.title}`
+                  : `Council peer ${index + 1} · ${thread.title}`,
+              modelSelection: selectedModel,
+              // The peer works under the lead's permissions; its approvals would otherwise stall
+              // in a thread the user isn't watching.
+              runtimeMode: thread.runtimeMode,
+              interactionMode: thread.interactionMode,
+              branch: thread.branch,
+              worktreePath: thread.worktreePath,
+              createdBy: "user",
+              creationSource: "server",
             },
-          });
+            events,
+          );
+          if (source !== null) {
+            const peer = yield* getProjectionWithPendingEvents(peerThreadId, events);
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "thread.metadata-updated",
+              threadId: peerThreadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...peer.thread,
+                importedHistorySources: [{ threadId: thread.id, runId: source.id }],
+              },
+            });
+          }
+          nextPeers.push({ model: selectedModel, peerThreadId });
         }
-        collaboration = { mode: "council", model: selection.model, peerThreadId };
+        collaboration = {
+          mode: "council",
+          model: nextPeers[0]!.model,
+          peerThreadId: nextPeers[0]!.peerThreadId,
+          peers: nextPeers,
+        };
       }
-      const previousPeer =
-        thread.collaboration?.mode === "council" ? thread.collaboration.peerThreadId : null;
-      const nextPeer = collaboration?.mode === "council" ? collaboration.peerThreadId : null;
-      if (previousPeer !== null && previousPeer !== nextPeer) {
+      const nextPeerIds = new Set(
+        collaboration?.mode === "council"
+          ? councilPeersOf(collaboration).map((peer) => peer.peerThreadId)
+          : [],
+      );
+      const removedPeerIds = new Set(
+        previousPeers.map((peer) => peer.peerThreadId).filter((peerId) => !nextPeerIds.has(peerId)),
+      );
+      if (removedPeerIds.size > 0) {
         importedHistorySources = importedHistorySources?.filter(
-          (source) => source.threadId !== previousPeer,
+          (source) => !removedPeerIds.has(source.threadId),
         );
       }
     }
@@ -7836,13 +7883,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const collaboration = parentProjection.thread.collaboration;
       if (
         collaboration?.mode === "orchestration" &&
-        (collaboration.model.instanceId !== command.modelSelection.instanceId ||
-          collaboration.model.model !== command.modelSelection.model)
+        !collaborationModels(collaboration).some(
+          (worker) =>
+            worker.instanceId === command.modelSelection.instanceId &&
+            worker.model === command.modelSelection.model,
+        )
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Choose the worker configured for this orchestration thread.",
+          cause: "Choose one of the workers configured for this orchestration thread.",
         });
       }
       const parentRun = parentProjection.runs.find(
@@ -13345,12 +13395,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !isNativeMaintenanceCommand(command) &&
           parseGoalCommand(command) === null
         ) {
-          const peer = thread.collaboration;
+          const allPeers = councilPeersOf(thread.collaboration);
           const message = command.text.trim();
           const onlyLead = /^@lead(?:\s|$)/i.test(message);
-          const onlyPeer = /^@peer(?:\s|$)/i.test(message);
+          const specificPeerMatch = /^@peer([1-4])(?:\s|$)/i.exec(message);
+          const specificPeerIndex = specificPeerMatch ? Number(specificPeerMatch[1]) - 1 : null;
+          const onlyAllPeers = /^@peers?(?:\s|$)/i.test(message);
+          const onlyPeer = onlyAllPeers || specificPeerIndex !== null;
           const crossCheck = message === "/cross-check";
-          const prompt = message.replace(/^@(lead|peer)(?:\s+|$)/i, "");
+          const prompt = message.replace(/^@(lead|peers?|peer[1-4])(?:\s+|$)/i, "");
           if (thread.archivedAt !== null || thread.deletedAt !== null) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
@@ -13365,22 +13418,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               cause: "Add a message after the Council mention.",
             });
           }
-          const peerThread = yield* projectionStore
-            .getThread(peer.peerThreadId)
-            .pipe(mapDispatchError(command));
-          if (
-            peerThread.projectId !== thread.projectId ||
-            peerThread.archivedAt !== null ||
-            peerThread.deletedAt !== null ||
-            peerThread.providerInstanceId !== peer.model.instanceId
-          ) {
+          const targetedPeers = onlyLead
+            ? []
+            : specificPeerIndex !== null
+              ? allPeers[specificPeerIndex] !== undefined
+                ? [allPeers[specificPeerIndex]!]
+                : []
+              : allPeers;
+          if (specificPeerIndex !== null && targetedPeers.length === 0) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
               commandType: command.type,
-              cause:
-                "This Council peer is no longer available. Reconfigure the Council to continue.",
+              cause: `Council peer ${specificPeerIndex + 1} is not configured.`,
             });
           }
+          const peerThreads = yield* Effect.forEach(allPeers, (peerEntry) =>
+            projectionStore.getThread(peerEntry.peerThreadId).pipe(
+              mapDispatchError(command),
+              Effect.flatMap((peerThread) =>
+                peerThread.projectId !== thread.projectId ||
+                peerThread.archivedAt !== null ||
+                peerThread.deletedAt !== null ||
+                peerThread.providerInstanceId !== peerEntry.model.instanceId
+                  ? Effect.fail(
+                      new OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause:
+                          "A Council peer is no longer available. Reconfigure the Council to continue.",
+                      }),
+                    )
+                  : Effect.succeed({ peer: peerEntry, peerThread }),
+              ),
+            ),
+          );
           const latestAnswer = Effect.fn("Orchestrator.councilLatestAnswer")(function* (
             run: OrchestrationV2Run,
           ) {
@@ -13396,28 +13467,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .findLast((entry) => !entry.streaming && entry.text.trim())
               ?.text.slice(-5000);
           }, mapDispatchError(command));
-          let leadAnswer, peerAnswer;
+          let leadAnswer: string | undefined;
+          let combinedPeerAnswer: string | undefined;
           if (crossCheck) {
             const leadRuns = yield* projectionStore
               .getThreadRecords(thread.id, ["runs"])
               .pipe(mapDispatchError(command));
-            const peerRuns = yield* projectionStore
-              .getThreadRecords(peerThread.id, ["runs"])
-              .pipe(mapDispatchError(command));
-            const pair = comparableCouncilPair(leadRuns.runs, peerRuns.runs);
-            if (
-              pair &&
-              (!command.messageId.startsWith("council-compare:") ||
-                command.messageId === councilComparisonId(pair.peer))
-            ) {
-              leadAnswer = yield* latestAnswer(pair.lead);
-              peerAnswer = yield* latestAnswer(pair.peer);
+            const peerAnswerBlocks: Array<string> = [];
+            for (const { peer, peerThread } of peerThreads) {
+              const peerRuns = yield* projectionStore
+                .getThreadRecords(peerThread.id, ["runs"])
+                .pipe(mapDispatchError(command));
+              const pair = comparableCouncilPair(leadRuns.runs, peerRuns.runs);
+              if (
+                pair &&
+                (!command.messageId.startsWith("council-compare:") ||
+                  command.messageId === councilComparisonId(pair.peer))
+              ) {
+                leadAnswer ??= yield* latestAnswer(pair.lead);
+                const answer = yield* latestAnswer(pair.peer);
+                if (answer) {
+                  peerAnswerBlocks.push(
+                    peerThreads.length === 1 ? answer : `[${peer.model.model}]\n${answer}`,
+                  );
+                }
+              }
             }
-            if (!leadAnswer || !peerAnswer) {
+            combinedPeerAnswer =
+              peerAnswerBlocks.length > 0 ? peerAnswerBlocks.join("\n\n---\n\n") : undefined;
+            if (!leadAnswer || !combinedPeerAnswer) {
               return yield* new OrchestratorDispatchError({
                 commandId: command.commandId,
                 commandType: command.type,
-                cause: "Compare the latest shared prompt once both Council answers are complete.",
+                cause: "Compare the latest shared prompt once Council answers are complete.",
               });
             }
           }
@@ -13431,41 +13513,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
           }
           // Each side imports the other's newest saved work, so every turn sees what the other
-          // participant said since its last turn. Cross-checks already quote the answers.
+          // participants said since its last turn. Cross-checks already quote the answers.
           if (!crossCheck) {
             const leadRuns = onlyLead
               ? null
               : yield* projectionStore
                   .getThreadRecords(thread.id, ["runs"])
                   .pipe(mapDispatchError(command));
-            const peerRuns = onlyPeer
-              ? null
-              : yield* projectionStore
+            const leadSource = leadRuns && latestImportableRun(leadRuns.runs);
+            const occurredAt = yield* DateTime.now;
+            if (!onlyPeer) {
+              const peerSources: Array<{ readonly threadId: ThreadId; readonly runId: RunId }> = [];
+              for (const { peerThread } of peerThreads) {
+                const peerRuns = yield* projectionStore
                   .getThreadRecords(peerThread.id, ["runs"])
                   .pipe(mapDispatchError(command));
-            const leadSource = leadRuns && latestImportableRun(leadRuns.runs);
-            const peerSource = peerRuns && latestImportableRun(peerRuns.runs);
-            const occurredAt = yield* DateTime.now;
-            if (peerSource) {
-              const current = yield* getProjectionWithPendingEvents(thread.id, events);
-              yield* emit(
-                events,
-                command,
-              )({
-                type: "thread.metadata-updated",
-                threadId: thread.id,
-                occurredAt,
-                payload: {
-                  ...current.thread,
-                  importedHistorySources: upsertHistorySource(
-                    current.thread.importedHistorySources,
-                    { threadId: peerThread.id, runId: peerSource.id },
-                  ),
-                },
-              });
+                const peerSource = latestImportableRun(peerRuns.runs);
+                if (peerSource) {
+                  peerSources.push({ threadId: peerThread.id, runId: peerSource.id });
+                }
+              }
+              if (peerSources.length > 0) {
+                const current = yield* getProjectionWithPendingEvents(thread.id, events);
+                let nextSources = current.thread.importedHistorySources;
+                for (const source of peerSources) {
+                  nextSources = upsertHistorySource(nextSources, source);
+                }
+                yield* emit(
+                  events,
+                  command,
+                )({
+                  type: "thread.metadata-updated",
+                  threadId: thread.id,
+                  occurredAt,
+                  payload: {
+                    ...current.thread,
+                    ...(nextSources !== undefined ? { importedHistorySources: nextSources } : {}),
+                  },
+                });
+              }
             }
-            if (!onlyLead) {
-              const current = yield* getProjectionWithPendingEvents(peerThread.id, events);
+            for (const peerEntry of targetedPeers) {
+              const current = yield* getProjectionWithPendingEvents(peerEntry.peerThreadId, events);
               const permissionsChanged =
                 current.thread.runtimeMode !== thread.runtimeMode ||
                 current.thread.interactionMode !== thread.interactionMode;
@@ -13475,11 +13564,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   command,
                 )({
                   type: "thread.metadata-updated",
-                  threadId: peerThread.id,
+                  threadId: peerEntry.peerThreadId,
                   occurredAt,
                   payload: {
                     ...current.thread,
-                    // The peer follows the lead's current permissions on every shared turn.
+                    // Each peer follows the lead's current permissions on every shared turn.
                     runtimeMode: thread.runtimeMode,
                     interactionMode: thread.interactionMode,
                     ...(leadSource
@@ -13497,13 +13586,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
           // A shared prompt needs one new run on each side even if an agent is already responding.
           const { deliveryIntent: _intent, ...shared } = dispatched;
-          if (!onlyLead) {
+          for (const [peerIndex, peerEntry] of targetedPeers.entries()) {
             yield* dispatchMessage(
               {
                 ...shared,
-                threadId: peer.peerThreadId,
+                commandId:
+                  peerIndex === 0
+                    ? shared.commandId
+                    : CommandId.make(`${shared.commandId}:peer:${peerIndex}`),
+                threadId: peerEntry.peerThreadId,
                 messageId: councilPeerMessageId(command.messageId, crossCheck),
-                modelSelection: peer.model,
+                modelSelection: peerEntry.model,
                 text: crossCheck
                   ? crossCheckPrompt(leadAnswer!)
                   : `Respond as a Council peer. Research and review without changing files.\n\nUser message:\n${prompt}`,
@@ -13575,7 +13668,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ...(onlyLead
                 ? dispatched
                 : { ...shared, dispatchMode: { type: "queue_after_active" as const } }),
-              text: crossCheck ? crossCheckPrompt(peerAnswer!) : prompt,
+              text: crossCheck ? crossCheckPrompt(combinedPeerAnswer!) : prompt,
             },
             events,
             effects,
@@ -14065,9 +14158,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .getThread(command.threadId)
               .pipe(Effect.option);
             const collaboration = Option.getOrNull(projection)?.collaboration;
-            return yield* collaboration?.mode === "council"
-              ? threadDispatch.withLock(collaboration.peerThreadId, execute)
-              : execute;
+            if (collaboration?.mode !== "council") return yield* execute;
+            const locked = councilPeersOf(collaboration)
+              .map((peer) => peer.peerThreadId)
+              .filter((id) => id !== command.threadId)
+              .toSorted()
+              .reduce<typeof execute>((inner, id) => threadDispatch.withLock(id, inner), execute);
+            return yield* locked;
           }),
     );
     // Answering a message-mode question can also start a follow-up.

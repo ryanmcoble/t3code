@@ -1,3 +1,4 @@
+import { councilPeersOf } from "@t3tools/shared/council";
 import { councilRows } from "./council.ts";
 import {
   OrchestrationV2AppThread,
@@ -272,15 +273,19 @@ export function createEnvironmentThreadDetailAtoms<E>(
       const lead = get(quietThreadAtomFamily(key))?.projection;
       const council = lead?.thread.collaboration;
       if (!lead || council?.mode !== "council") return null;
-      const peer = get(
-        threadAtomFamily(
-          threadKey({
-            environmentId: parseThreadKey(key).environmentId,
-            threadId: council.peerThreadId,
-          }),
-        ),
-      )?.projection;
-      return peer ? councilRows(lead, peer) : null;
+      const environmentId = parseThreadKey(key).environmentId;
+      const peerProjections = councilPeersOf(council).flatMap((peer) => {
+        const projection = get(
+          threadAtomFamily(
+            threadKey({
+              environmentId,
+              threadId: peer.peerThreadId,
+            }),
+          ),
+        )?.projection;
+        return projection ? [projection] : [];
+      });
+      return peerProjections.length > 0 ? councilRows(lead, peerProjections) : null;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`council-rows:${key}`)),
   );
 

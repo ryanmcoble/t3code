@@ -17,6 +17,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import { collaborationModels } from "@t3tools/shared/council";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1444,9 +1445,20 @@ export const layer: Layer.Layer<
                 });
           if (!(yield* isCurrentAttemptInStatus("running"))) return;
           const collaboration = projection.thread.collaboration;
+          const orchestrationWorkers =
+            collaboration?.mode === "orchestration" ? collaborationModels(collaboration) : [];
+          const formatWorkerSpec = (worker: (typeof orchestrationWorkers)[number]) => {
+            const opts =
+              worker.options && worker.options.length > 0
+                ? `, options ${JSON.stringify(worker.options)}`
+                : "";
+            return `providerInstanceId "${worker.instanceId}", model "${worker.model}"${opts}`;
+          };
           const role =
-            collaboration?.mode === "orchestration" && !compact && !goalCommand
-              ? `You are the lead for this conversation. For a task that benefits from delegation, use T3 delegate_task with providerInstanceId "${collaboration.model.instanceId}" and model "${collaboration.model.model}". Give it a bounded brief. You own the final answer and verification.`
+            orchestrationWorkers.length > 0 && !compact && !goalCommand
+              ? orchestrationWorkers.length === 1
+                ? `You are the lead for this conversation. For a task that benefits from delegation, use T3 delegate_task with ${formatWorkerSpec(orchestrationWorkers[0]!)}. Give it a bounded brief. You own the final answer and verification.`
+                : `You are the lead for this conversation. For tasks that benefit from delegation, use T3 delegate_task with one or more of these configured workers: ${orchestrationWorkers.map((worker, index) => `(${index + 1}) ${formatWorkerSpec(worker)}`).join("; ")}. Give each a bounded brief. You own the final answer and verification.`
               : "";
           const context = [delivery.context, restartNote, recalledMemory, role]
             .filter((part) => part !== "")

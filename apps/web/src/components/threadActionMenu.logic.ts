@@ -21,6 +21,7 @@ export type ThreadActionMenuId =
   | "folder:new"
   | "folder:clear"
   | `folder:assign:${string}`
+  | "merge-into"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -106,6 +107,8 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Whether other threads from this project can be merged into this thread. */
+  readonly canMergeThreads?: boolean;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -207,6 +210,16 @@ export function buildThreadActionMenuItems(
                   ]
                 : []),
             ],
+          },
+        ]
+      : []),
+    ...(state.canMergeThreads
+      ? [
+          {
+            id: "merge-into" as const,
+            label: "Merge threads into this…",
+            icon: "git-merge",
+            disabled: !state.canOperate,
           },
         ]
       : []),

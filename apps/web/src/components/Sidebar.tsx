@@ -9,7 +9,7 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
-import { requestMergeTarget } from "./MergeThreadsDialog";
+import { requestMergeSources, requestMergeTarget } from "./MergeThreadsDialog";
 import { isCouncilPeerThreadId } from "@t3tools/shared/council";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
@@ -2914,6 +2914,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              canMergeThreads:
+                configLoaded &&
+                thread.lineage.relationshipToParent !== "subagent" &&
+                !isCouncilPeerThreadId(thread.id),
               supports: {
                 settlement: configLoaded,
                 autoSettleOptOut: supportsAutoSettleOptOut,
@@ -2935,6 +2939,61 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (threadActionRequiresOperate(clicked.value) && !checkThreadOperations([thread])) return;
+        if (clicked.value === "merge-into") {
+          const folderNameById = new Map(
+            threadFoldersRef.current.map((folder) => [folder.id, folder.name] as const),
+          );
+          const candidates = [...threadByKeyRef.current.values()]
+            .filter(
+              (candidate) =>
+                candidate.environmentId === thread.environmentId &&
+                candidate.projectId === thread.projectId &&
+                candidate.id !== thread.id &&
+                !isCouncilPeerThreadId(candidate.id) &&
+                candidate.archivedAt === null &&
+                candidate.lineage.relationshipToParent !== "subagent" &&
+                candidate.latestRun !== null,
+            )
+            .map((candidate) => ({
+              id: candidate.id,
+              title: candidate.title,
+              branch: candidate.branch,
+              folderName: candidate.folderId
+                ? (folderNameById.get(candidate.folderId) ?? null)
+                : null,
+              settled: candidate.settledOverride === "settled",
+            }));
+          const chosen = await requestMergeSources({
+            targetTitle: thread.title,
+            candidates,
+          });
+          if (!chosen || chosen.length === 0) return;
+          const result = await updateThreadMetadata({
+            environmentId: thread.environmentId,
+            input: {
+              threadId: thread.id,
+              historySources: { add: chosen, merge: true },
+            },
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            const cause = squashAtomCommandFailure(result);
+            toastManager.add({
+              type: "error",
+              title: "Couldn't merge threads",
+              description: cause instanceof Error ? cause.message : "Try again in a moment.",
+            });
+            return;
+          }
+          if (result._tag === "Success") {
+            toastManager.add({
+              type: "success",
+              title: `Merged ${chosen.length + 1} threads`,
+              description: "Restore them anytime from Thread Details → History.",
+            });
+            void navigateToThread(threadRef);
+          }
+          return;
+        }
         if (clicked.value === "folder:new") {
           openCreateFolderDialog({ assignThreads: [threadRef] });
           return;

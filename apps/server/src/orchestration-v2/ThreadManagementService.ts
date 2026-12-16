@@ -45,6 +45,7 @@ import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import { collaborationSelectionModels } from "@t3tools/shared/council";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -715,16 +716,23 @@ const make = Effect.gen(function* () {
           ),
         );
       case "thread.metadata.update": {
-        const model = command.collaboration?.model;
-        return model === undefined
+        const models = command.collaboration
+          ? collaborationSelectionModels(command.collaboration)
+          : [];
+        return models.length === 0
           ? Effect.void
           : orchestrator.getThreadRecords(command.threadId, []).pipe(
               Effect.flatMap((source) =>
-                assertProviderInstanceEnabled({
-                  projectId: source.thread.projectId,
-                  commandId: command.commandId,
-                  instanceId: model.instanceId,
-                }),
+                Effect.forEach(
+                  models,
+                  (model) =>
+                    assertProviderInstanceEnabled({
+                      projectId: source.thread.projectId,
+                      commandId: command.commandId,
+                      instanceId: model.instanceId,
+                    }),
+                  { discard: true },
+                ),
               ),
             );
       }
