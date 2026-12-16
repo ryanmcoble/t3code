@@ -5,15 +5,14 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import type { ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { AppRoot } from "~/AppRoot";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { getRouter, type AppRouter } from "~/router";
+import type { AppRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
   assistantItem,
@@ -61,7 +60,14 @@ const [WARM, A, B, LIVE] = THREADS.map((thread) => thread.id) as [
   ThreadId,
 ];
 
+// Install the fake fetch before importing AppRoot, which triggers import-time environment
+// discovery (e.g. theme definitions) on the primary connection.
 installFakeEnvironment(THREADS);
+const [{ AppRoot }, { __setClientSettingsForTests }, { getRouter }] = await Promise.all([
+  import("~/AppRoot"),
+  import("~/hooks/useSettings"),
+  import("~/router"),
+]);
 // Desktop-sized, so the sidebar, composer and right panel lay out as they do in the app.
 await page.viewport(1400, 900);
 // A returning user: the first-run gate would otherwise wait on onboarding evidence.
@@ -240,8 +246,11 @@ it("app-switch-thread", async () => {
 });
 
 // Through the diff.toggle shortcut, the same handler as the header's diff button.
+const diffToggleShortcut = isMacPlatform(navigator.platform)
+  ? "{Meta>}d{/Meta}"
+  : "{Control>}d{/Control}";
 const toggleDiff = (to: "open" | "close") => async () => {
-  await userEvent.keyboard("{Control>}d{/Control}");
+  await userEvent.keyboard(diffToggleShortcut);
   const diff = page.getByRole("group", { name: "Diff layout" });
   if (to === "open") await expect.element(diff).toBeVisible();
   else await expect.element(diff).not.toBeInTheDocument();
