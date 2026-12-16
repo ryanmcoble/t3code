@@ -15,6 +15,7 @@ import {
   IsoDateTime,
   OrchestratorMcpFailure,
   OrchestrationV2DispatchCommandResult,
+  ThreadFolderId,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -33,7 +34,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
+    "Pin, snooze, settle, archive, mark unread, or assign a thread's folder. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. `set_folder` takes `folderId` (or null to remove from its folder). Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -47,8 +48,10 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "archive",
       "unarchive",
       "mark_unread",
+      "set_folder",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    folderId: Schema.optional(Schema.NullOr(ThreadFolderId)),
   }),
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,

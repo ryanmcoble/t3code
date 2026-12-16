@@ -384,6 +384,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         case "mark_unread":
           command = { ...common, type: "thread.mark-unread" };
           break;
+        case "set_folder":
+          if (input.folderId === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "set_folder requires folderId (string or null).",
+            });
+          }
+          command = { ...common, type: "thread.metadata.update", folderId: input.folderId };
+          break;
         default:
           command = { ...common, type: `thread.${input.action}` };
       }

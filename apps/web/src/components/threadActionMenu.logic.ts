@@ -17,6 +17,10 @@ export type ThreadActionMenuId =
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
+  | "folder"
+  | "folder:new"
+  | "folder:clear"
+  | `folder:assign:${string}`
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -91,6 +95,13 @@ export interface ThreadActionMenuState {
     readonly titleRegeneration: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
+  readonly folderMenu?: {
+    readonly currentFolderId: string | null;
+    readonly options: ReadonlyArray<{
+      readonly id: string;
+      readonly label: string;
+    }>;
+  };
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
@@ -164,6 +175,39 @@ export function buildThreadActionMenuItems(
                   },
                 ],
               },
+        ]
+      : []),
+    ...(state.folderMenu
+      ? [
+          {
+            id: "folder" as const,
+            label: "Folder",
+            icon: "folder",
+            children: [
+              ...state.folderMenu.options.map((option) => ({
+                id: `folder:assign:${option.id}` as const,
+                label:
+                  state.folderMenu?.currentFolderId === option.id
+                    ? `✓ ${option.label}`
+                    : option.label,
+              })),
+              {
+                id: "folder:new" as const,
+                label: "New folder…",
+                icon: "folder-plus",
+                separatorBefore: state.folderMenu.options.length > 0,
+              },
+              ...(state.folderMenu.currentFolderId !== null
+                ? [
+                    {
+                      id: "folder:clear" as const,
+                      label: "Remove from folder",
+                      separatorBefore: true,
+                    },
+                  ]
+                : []),
+            ],
+          },
         ]
       : []),
     { id: "rename", label: "Rename thread", icon: "pencil", separatorBefore: true },
