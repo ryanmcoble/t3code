@@ -18,6 +18,11 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+// A guest link loads the app at /guest, and some modules read the page on import (the theme
+// applies at load, through the environment themes). Imported anywhere else, they build the
+// owner's environment connection, whose socket opens at an unpredictable moment mid-test.
+vi.hoisted(() => window.history.replaceState(null, "", "/guest?share=share-1"));
+
 import "~/index.css";
 
 import { render } from "../../../test/render";

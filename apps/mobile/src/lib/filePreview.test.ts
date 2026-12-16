@@ -99,6 +99,8 @@ vi.mock("react-native", () => ({
       props.children,
     ),
 }));
+// The feed's history picker loads native list rows (gesture handler); these tests never open it.
+vi.mock("../features/threads/ThreadHistoryPicker", () => ({ ThreadHistoryPicker: () => null }));
 vi.mock("../components/PierreEntryIcon", () => ({ PierreEntryIcon: () => null }));
 vi.mock("../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
