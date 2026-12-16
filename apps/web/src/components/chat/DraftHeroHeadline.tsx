@@ -1,9 +1,18 @@
 import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
-import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@t3tools/contracts";
+import {
+  folderPathOptions,
+  mergeEnvironmentThreadFolders,
+} from "@t3tools/client-runtime/state/thread-folders";
+import {
+  resolveEnvironmentMachineKind,
+  type ScopedProjectRef,
+  type ThreadFolder,
+  type ThreadFolderId,
+} from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { FolderPlusIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FolderIcon, FolderPlusIcon, XIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
@@ -32,7 +41,9 @@ import {
 } from "~/state/environments";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { FolderGlyph } from "../sidebar/SidebarThreadFolder";
 import { sortLogicalProjectsForSidebar } from "../Sidebar.logic";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import {
   Combobox,
   ComboboxEmpty,
@@ -79,6 +90,10 @@ export function DraftHeroHeadline({
   const projectSortOrder = useClientSettings((settings) => settings.sidebarProjectSortOrder);
   const setLogicalProjectDraftThreadId = useComposerDraftStore(
     (store) => store.setLogicalProjectDraftThreadId,
+  );
+  const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
+  const draftFolderId = useComposerDraftStore((store) =>
+    draftId ? (store.draftThreadsByThreadKey[draftId]?.folderId ?? null) : null,
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   // A boolean, so typing in a draft does not re-render the hero.
@@ -190,7 +205,10 @@ export function DraftHeroHeadline({
     pendingScratchRef.current = null;
     const currentDraft = getComposerDraft(draftId);
     if (!composerDraftHasUserContent(currentDraft)) {
-      void openProjectDraft(scopeProjectRef(project.environmentId, project.id));
+      void openProjectDraft(
+        scopeProjectRef(project.environmentId, project.id),
+        draftFolderId !== null ? { folderId: draftFolderId } : undefined,
+      );
       return;
     }
     setLogicalProjectDraftThreadId(
@@ -380,6 +398,98 @@ export function DraftHeroHeadline({
     );
   }
 
+  const threadFolders = (() => {
+    const ordered: Array<ReadonlyArray<ThreadFolder>> = [];
+    const primaryEnv = environments.find(
+      (environment) => environment.environmentId === primaryEnvironmentId,
+    );
+    if (primaryEnv?.serverConfig?.settings.threadFolders.length) {
+      ordered.push(primaryEnv.serverConfig.settings.threadFolders);
+    }
+    for (const environment of environments) {
+      if (environment.environmentId === primaryEnvironmentId) continue;
+      if (environment.serverConfig?.settings.threadFolders.length) {
+        ordered.push(environment.serverConfig.settings.threadFolders);
+      }
+    }
+    return mergeEnvironmentThreadFolders(ordered);
+  })();
+  const folderOptions = folderPathOptions(threadFolders);
+  const activeFolderOption =
+    draftFolderId !== null
+      ? (folderOptions.find((option) => option.folder.id === draftFolderId) ?? null)
+      : null;
+  const setDraftFolder = (folderId: ThreadFolderId | null) => {
+    if (!draftId) return;
+    setDraftThreadContext(draftId, { folderId });
+  };
+  const draftFolderControl =
+    draftId !== null && folderOptions.length > 0 ? (
+      <div className="pointer-events-auto inline-flex items-center gap-1">
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                data-testid="draft-folder-picker"
+                className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              />
+            }
+          >
+            {activeFolderOption ? (
+              <FolderGlyph folder={activeFolderOption.folder} className="size-3" />
+            ) : (
+              <FolderIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+            )}
+            <span className="max-w-48 truncate">
+              {activeFolderOption ? activeFolderOption.pathLabel : "Add to folder"}
+            </span>
+            <ChevronDownIcon aria-hidden className="size-3 shrink-0 opacity-60" />
+          </MenuTrigger>
+          <MenuPopup align="center">
+            {folderOptions.map((option) => {
+              const selected = option.folder.id === draftFolderId;
+              return (
+                <MenuItem key={option.folder.id} onClick={() => setDraftFolder(option.folder.id)}>
+                  <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                    <FolderGlyph folder={option.folder} />
+                    <span className="truncate">{option.pathLabel}</span>
+                  </span>
+                  {selected ? <CheckIcon aria-hidden className="ml-2 size-3.5 shrink-0" /> : null}
+                </MenuItem>
+              );
+            })}
+            {activeFolderOption ? (
+              <>
+                <MenuSeparator />
+                <MenuItem onClick={() => setDraftFolder(null)}>
+                  <XIcon aria-hidden className="size-3.5" />
+                  Remove from folder
+                </MenuItem>
+              </>
+            ) : null}
+          </MenuPopup>
+        </Menu>
+        {activeFolderOption ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="Remove draft from folder"
+                  onClick={() => setDraftFolder(null)}
+                  className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                />
+              }
+            >
+              <XIcon aria-hidden className="size-3" />
+            </TooltipTrigger>
+            <TooltipPopup side="top">Remove from folder</TooltipPopup>
+          </Tooltip>
+        ) : null}
+      </div>
+    ) : null;
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
       {hasResolvedProject && !isScratchDraft ? (
@@ -397,10 +507,15 @@ export function DraftHeroHeadline({
           )}
         </h1>
       )}
-      {scratchWorkspaceRoot === null ? null : (
-        <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
-          {isScratchDraft ? projectSelector : orStartWithoutProject}
-        </p>
+      {scratchWorkspaceRoot === null && draftFolderControl === null ? null : (
+        <div className="mt-2 flex min-h-6 w-full flex-wrap items-center justify-center gap-2 text-sm">
+          {scratchWorkspaceRoot === null
+            ? null
+            : isScratchDraft
+              ? projectSelector
+              : orStartWithoutProject}
+          {draftFolderControl}
+        </div>
       )}
     </div>
   );

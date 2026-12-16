@@ -1414,6 +1414,89 @@ it.effect(
       assert.isTrue(
         peer2Records.messages.some((message) => message.id === peer2Records.runs[0]?.userMessageId),
       );
+
+      // Multi-mention targeting @peer1 and @peer2 sends the full verbatim prompt to both peers
+      // with distinct @peerN identities and does not start a new Lead run.
+      const leadBeforeMultiPeer = yield* projections.getThreadRecords(threadId, ["runs"]);
+      const multiPeerText =
+        "@peer1 I agree with you on caching.\n@peer2 I think you are wrong about locking.";
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send-council-multi-mention-peers"),
+        threadId,
+        messageId: MessageId.make("message:council-multi:2"),
+        text: multiPeerText,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const leadAfterMultiPeer = yield* projections.getThreadRecords(threadId, [
+        "runs",
+        "messages",
+      ]);
+      const peer1AfterMulti = yield* projections.getThreadRecords(firstPeer!.peerThreadId, [
+        "messages",
+        "runs",
+      ]);
+      const peer2AfterMulti = yield* projections.getThreadRecords(secondPeer!.peerThreadId, [
+        "messages",
+        "runs",
+      ]);
+      assert.lengthOf(leadAfterMultiPeer.runs, leadBeforeMultiPeer.runs.length);
+      assert.isTrue(leadAfterMultiPeer.messages.some((message) => message.text === multiPeerText));
+      assert.lengthOf(peer1AfterMulti.runs, 2);
+      assert.lengthOf(peer2AfterMulti.runs, 2);
+      const peer1SecondMessage = peer1AfterMulti.messages.find(
+        (message) => message.id === peer1AfterMulti.runs[1]?.userMessageId,
+      );
+      const peer2SecondMessage = peer2AfterMulti.messages.find(
+        (message) => message.id === peer2AfterMulti.runs[1]?.userMessageId,
+      );
+      assert.isTrue(peer1SecondMessage?.text.includes("You are @peer1 (review, xhigh)"));
+      assert.isTrue(peer1SecondMessage?.text.endsWith(multiPeerText));
+      assert.isTrue(peer2SecondMessage?.text.includes("You are @peer2 (second-peer)"));
+      assert.isTrue(peer2SecondMessage?.text.endsWith(multiPeerText));
+
+      // Targeting @lead and @peer2 runs Lead + Peer 2 without running Peer 1.
+      const leadAndPeer2Text = "@lead implement the fix. @peer2 double check edge cases.";
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send-council-lead-and-peer2"),
+        threadId,
+        messageId: MessageId.make("message:council-multi:3"),
+        text: leadAndPeer2Text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const leadAfterLeadPeer2 = yield* projections.getThreadRecords(threadId, ["runs"]);
+      const peer1AfterLeadPeer2 = yield* projections.getThreadRecords(firstPeer!.peerThreadId, [
+        "runs",
+      ]);
+      const peer2AfterLeadPeer2 = yield* projections.getThreadRecords(secondPeer!.peerThreadId, [
+        "runs",
+      ]);
+      assert.lengthOf(leadAfterLeadPeer2.runs, leadBeforeMultiPeer.runs.length + 1);
+      assert.lengthOf(peer1AfterLeadPeer2.runs, 2);
+      assert.lengthOf(peer2AfterLeadPeer2.runs, 3);
+
+      // Mentioning an unconfigured peer returns an explicit dispatch error.
+      const invalidPeerError = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send-council-invalid-peer"),
+          threadId,
+          messageId: MessageId.make("message:council-multi:4"),
+          text: "@peer1 ok @peer3 check too",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.flip);
+      assert.equal(invalidPeerError._tag, "OrchestratorDispatchError");
     }).pipe(Effect.provide(layerTest)),
 );
 

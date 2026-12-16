@@ -3522,6 +3522,7 @@ export default function ChatView(props: ChatViewProps) {
                               showCollaborationPicker={
                                 collaboration != null && canOperateThread && routeKind === "server"
                               }
+                              collaboration={collaboration}
                               {...(councilKey
                                 ? {
                                     councilRecipient: address.recipient,

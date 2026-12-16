@@ -21,6 +21,7 @@ import {
   PackageIcon,
   SettingsIcon,
   UserRoundIcon,
+  UsersIcon,
   type LucideIcon,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef } from "react";
@@ -31,6 +32,7 @@ import { Badge } from "../ui/badge";
 import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PierreEntryIcon } from "./PierreEntryIcon";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
@@ -88,6 +90,21 @@ export type ComposerCommandItem =
       machine: EnvironmentMachineKind;
       label: string;
       description: string;
+    }
+  | {
+      id: string;
+      type: "council-participant";
+      handle: string;
+      label: string;
+      description: string;
+      searchText: string;
+      provider?: {
+        readonly driverKind: ProviderDriverKind;
+        readonly displayName: string;
+        readonly accentColor?: string | undefined;
+        readonly acpRegistryAgentId?: string | undefined;
+        readonly acpRegistryIconUrl?: string | undefined;
+      };
     };
 
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
@@ -220,6 +237,20 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           aria-hidden="true"
           className="size-4 shrink-0 text-secondary-label"
         />
+      ) : null}
+      {props.item.type === "council-participant" ? (
+        props.item.provider ? (
+          <ProviderInstanceIcon
+            driverKind={props.item.provider.driverKind}
+            displayName={props.item.provider.displayName}
+            accentColor={props.item.provider.accentColor}
+            acpRegistryAgentId={props.item.provider.acpRegistryAgentId}
+            acpRegistryIconUrl={props.item.provider.acpRegistryIconUrl}
+            iconClassName="size-4"
+          />
+        ) : (
+          <UsersIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+        )
       ) : null}
       {pullRequestPresentation ? (
         <pullRequestPresentation.Icon

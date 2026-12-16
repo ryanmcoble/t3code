@@ -3,7 +3,12 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { DEFAULT_SERVER_SETTINGS, type ScopedProjectRef, type ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ScopedProjectRef,
+  type ThreadFolderId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
 import {
   composerDraftHasUserContent,
@@ -80,6 +85,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     options?: {
       branch?: string | null;
       worktreePath?: string | null;
+      folderId?: ThreadFolderId | null;
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
       replace?: boolean;
@@ -280,9 +286,16 @@ export function createNewThreadHandler(router: AnyRouter) {
             }),
           };
         }
-        if (workspaceContext) {
+        const nextFolderId =
+          options?.folderId !== undefined
+            ? options.folderId
+            : isDraftAlreadyOpen
+              ? (emptyStoredDraftThread.folderId ?? null)
+              : null;
+        if (workspaceContext || options?.folderId !== undefined || !isDraftAlreadyOpen) {
           setDraftThreadContext(emptyStoredDraftThread.draftId, {
             ...workspaceContext,
+            folderId: nextFolderId,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
           });
@@ -308,6 +321,7 @@ export function createNewThreadHandler(router: AnyRouter) {
           {
             threadId: emptyStoredDraftThread.threadId,
             ...workspaceContext,
+            folderId: nextFolderId,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
           },
@@ -344,9 +358,13 @@ export function createNewThreadHandler(router: AnyRouter) {
         hasBranchOption ||
         hasWorktreePathOption ||
         hasEnvModeOption ||
-        hasStartFromOriginOption
+        hasStartFromOriginOption ||
+        options?.folderId !== undefined
       ) {
-        setDraftThreadContext(currentRouteTarget.draftId, pickExplicitWorkspaceOptions(options));
+        setDraftThreadContext(currentRouteTarget.draftId, {
+          ...pickExplicitWorkspaceOptions(options),
+          ...(options?.folderId !== undefined ? { folderId: options.folderId } : {}),
+        });
       }
       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, currentRouteTarget.draftId, {
         threadId: latestActiveDraftThread.threadId,
@@ -354,6 +372,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
         ...pickExplicitWorkspaceOptions(options),
+        ...(options?.folderId !== undefined ? { folderId: options.folderId } : {}),
       });
       seedPrompt(currentRouteTarget.draftId);
       return Promise.resolve({
@@ -383,6 +402,7 @@ export function createNewThreadHandler(router: AnyRouter) {
           runtimeMode: racedDraft.runtimeMode,
           interactionMode: racedDraft.interactionMode,
           ...pickExplicitWorkspaceOptions(options),
+          ...(options?.folderId !== undefined ? { folderId: options.folderId } : {}),
         });
         seedPrompt(racedDraft.draftId);
         await router.navigate({
@@ -397,6 +417,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         createdAt,
         branch: options?.branch ?? null,
         worktreePath: options?.worktreePath ?? null,
+        folderId: options?.folderId ?? null,
         envMode: initialEnvMode,
         startFromOrigin:
           options?.startFromOrigin ??

@@ -3314,6 +3314,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     openCommandPalette({ open: "new-thread-in" });
   };
 
+  const handleNewThreadInFolder = useStableCallback(
+    (folder: ThreadFolder, folderThreads: ReadonlyArray<EnvironmentThreadShell>) => {
+      if (isMobile) setOpenMobile(false);
+      let preferredProjectRef: ScopedProjectRef | null = null;
+      let latestUpdatedAt = "";
+      for (const thread of folderThreads) {
+        if (!projectByKey.has(`${thread.environmentId}:${thread.projectId}`)) {
+          continue;
+        }
+        const timestamp = thread.updatedAt ?? thread.createdAt;
+        if (preferredProjectRef === null || timestamp > latestUpdatedAt) {
+          latestUpdatedAt = timestamp;
+          preferredProjectRef = scopeProjectRef(thread.environmentId, thread.projectId);
+        }
+      }
+      const fallbackProjectRef =
+        preferredProjectRef ??
+        (newThreadContext.activeDraftThread
+          ? scopeProjectRef(
+              newThreadContext.activeDraftThread.environmentId,
+              newThreadContext.activeDraftThread.projectId,
+            )
+          : newThreadContext.activeThread
+            ? scopeProjectRef(
+                newThreadContext.activeThread.environmentId,
+                newThreadContext.activeThread.projectId,
+              )
+            : newThreadContext.defaultProjectRef);
+      if (fallbackProjectRef) {
+        void handleNewThread(fallbackProjectRef, { folderId: folder.id });
+        return;
+      }
+      openCommandPalette({ open: "add-project" });
+    },
+  );
+
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (projectGroups.length <= 1 ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
@@ -3867,6 +3903,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               toggledFolderKeys={toggledThreadFolderSet}
                               routeRowThreadKey={routeRowThreadKey}
                               onToggleCollapse={handleToggleThreadFolder}
+                              onNewThreadInFolder={handleNewThreadInFolder}
                               onCreateSubfolder={(parentId) => openCreateFolderDialog({ parentId })}
                               onEditFolder={openEditFolderDialog}
                               onDeleteFolder={handleDeleteThreadFolder}
@@ -3885,6 +3922,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           key="draft-sessions"
                           projectByKey={projectByKey}
                           projectDisplayNameByKey={projectDisplayNameByKey}
+                          threadFolders={threadFolders}
                           scopedProjectKeys={scopedProjectKeys}
                           routeDraftId={routeDraftIdForRows}
                           onNavigateToDraft={navigateToDraft}

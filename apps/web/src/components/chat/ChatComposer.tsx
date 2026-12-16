@@ -1,4 +1,9 @@
-import { councilRecipients, type CouncilRecipient } from "@t3tools/shared/council";
+import {
+  councilPeersOf,
+  councilRecipients,
+  formatModelSelectionOptions,
+  type CouncilRecipient,
+} from "@t3tools/shared/council";
 import { ComposerCollaborationPicker } from "./CollaborationModelPicker";
 import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -25,6 +30,7 @@ import type {
   ChatFileAttachment,
   EnvironmentId,
   ModelSelection,
+  OrchestrationV2AppThread,
   ProjectId,
   PreviewAnnotationPayload,
   ThreadContextRecord,
@@ -353,6 +359,7 @@ export interface ChatComposerHandle {
 export interface ChatComposerProps {
   /** Shows the Council peer or Orchestration worker picker while collaboration is on. */
   showCollaborationPicker?: boolean;
+  collaboration?: OrchestrationV2AppThread["collaboration"];
   councilRecipient?: CouncilRecipient;
   onRecipientChange?: (recipient: CouncilRecipient) => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -1177,6 +1184,96 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerPreviewAnnotations.length === 0 &&
     composerReviewComments.length === 0;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const councilParticipants = ((): ReadonlyArray<
+    Extract<ComposerCommandItem, { type: "council-participant" }>
+  > => {
+    const collaboration = props.collaboration;
+    if (collaboration?.mode !== "council") return [];
+    const peers = councilPeersOf(collaboration);
+    if (peers.length === 0) return [];
+    const providerEntryById = new Map(
+      providerInstanceEntries.map((entry) => [entry.instanceId, entry] as const),
+    );
+    const describeModel = (selection: ModelSelection) => {
+      const entry = providerEntryById.get(selection.instanceId);
+      const optionsForInstance = modelOptionsByInstance.get(selection.instanceId) ?? [];
+      const option = optionsForInstance.find((candidate) => candidate.slug === selection.model);
+      const modelName = option?.name ?? selection.model;
+      const optionSummary = formatModelSelectionOptions(selection);
+      const modelLabel = optionSummary ? `${modelName} (${optionSummary})` : modelName;
+      return {
+        entry,
+        modelLabel,
+        searchTokens: `${selection.model} ${modelName} ${entry?.displayName ?? ""} ${optionSummary}`,
+      };
+    };
+    const items: Array<Extract<ComposerCommandItem, { type: "council-participant" }>> = [];
+    for (const [index, peer] of peers.entries()) {
+      const peerNumber = index + 1;
+      const handle = `@peer${peerNumber}`;
+      const info = describeModel(peer.model);
+      items.push({
+        id: `council:peer:${peerNumber}`,
+        type: "council-participant",
+        handle,
+        label: handle,
+        description: `${info.modelLabel} · Council peer ${peerNumber}`,
+        searchText:
+          `peer${peerNumber} p${peerNumber} ${peerNumber} peer ${info.searchTokens}`.toLowerCase(),
+        ...(info.entry
+          ? {
+              provider: {
+                driverKind: info.entry.driverKind,
+                displayName: info.entry.displayName,
+                accentColor: info.entry.accentColor,
+                acpRegistryAgentId: info.entry.acpRegistryAgentId,
+                acpRegistryIconUrl: info.entry.acpRegistryIconUrl,
+              },
+            }
+          : {}),
+      });
+    }
+    const leadSelection = activeThreadModelSelection ?? selectedModelSelection;
+    const leadInfo = describeModel(leadSelection);
+    items.push({
+      id: "council:lead",
+      type: "council-participant",
+      handle: "@lead",
+      label: "@lead",
+      description: `${leadInfo.modelLabel} · Council lead`,
+      searchText: `lead leader ${leadInfo.searchTokens}`.toLowerCase(),
+      ...(leadInfo.entry
+        ? {
+            provider: {
+              driverKind: leadInfo.entry.driverKind,
+              displayName: leadInfo.entry.displayName,
+              accentColor: leadInfo.entry.accentColor,
+              acpRegistryAgentId: leadInfo.entry.acpRegistryAgentId,
+              acpRegistryIconUrl: leadInfo.entry.acpRegistryIconUrl,
+            },
+          }
+        : {}),
+    });
+    if (peers.length > 1) {
+      items.push({
+        id: "council:peers",
+        type: "council-participant",
+        handle: "@peers",
+        label: "@peers",
+        description: `All ${peers.length} Council peers`,
+        searchText: "peers all peers",
+      });
+    }
+    items.push({
+      id: "council:all",
+      type: "council-participant",
+      handle: "@all",
+      label: "@all",
+      description: `Lead and ${peers.length === 1 ? "peer" : `all ${peers.length} peers`}`,
+      searchText: "all everyone both council",
+    });
+    return items;
+  })();
   const {
     items: composerMenuItems,
     isLoading: isComposerMenuLoading,
@@ -1197,6 +1294,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderSlashCommands,
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
     questionAttachmentTarget,
+    councilParticipants,
   });
 
   const composerMenuOpen = Boolean(composerTrigger);
@@ -2046,6 +2144,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         addComposerDraftThreadContexts(attachmentDraftTarget, [record], {
           appendReference: false,
         });
+        setComposerHighlightedItemId(null);
+      }
+      return;
+    }
+    if (item.type === "council-participant") {
+      if (trigger.kind !== "path") return;
+      const replacement = `${item.handle} `;
+      const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+        snapshot.value,
+        trigger.rangeEnd,
+        replacement,
+      );
+      const applied = applyPromptReplacement(trigger.rangeStart, replacementRangeEnd, replacement, {
+        expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd),
+      });
+      if (applied) {
         setComposerHighlightedItemId(null);
       }
       return;

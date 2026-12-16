@@ -2105,6 +2105,7 @@ export const layerWsRpc = (
                       ? {}
                       : { reuseExistingThread: input.reuseExistingThread }),
                     projectId: input.projectId,
+                    ...(input.folderId === undefined ? {} : { folderId: input.folderId }),
                     title: input.title,
                     ...(input.generateTitle === undefined
                       ? {}

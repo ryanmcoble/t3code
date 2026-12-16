@@ -1118,6 +1118,7 @@ export function useComposerSend(input: ComposerSendInput) {
         threadId: threadIdForSend,
         project: activeProject,
         branch: activeThreadBranch!,
+        folderId: draftThread?.folderId ?? null,
         selections: multipleModelSelections,
         targets: multipleTargets,
         sendSnapshot,
@@ -1262,6 +1263,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       interactionMode: sendInteractionMode,
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
+                      ...(draftThread?.folderId ? { folderId: draftThread.folderId } : {}),
                       createdAt: activeThread.createdAt,
                     },
                   }
@@ -1310,14 +1312,14 @@ export function useComposerSend(input: ComposerSendInput) {
       if (backgroundThreadRef) {
         try {
           backgroundDraftOpened = Boolean(
-            await handleNewThread(
-              scopeProjectRef(activeProject.environmentId, activeProject.id),
-              resolveBackgroundDraftWorkspaceOptions({
+            await handleNewThread(scopeProjectRef(activeProject.environmentId, activeProject.id), {
+              ...resolveBackgroundDraftWorkspaceOptions({
                 envMode: sendEnvMode,
                 branch: activeThreadBranch,
                 startFromOrigin,
               }),
-            ),
+              ...(draftThread?.folderId ? { folderId: draftThread.folderId } : {}),
+            }),
           );
         } catch (error) {
           clearBackgroundDraftSubmissionByRef(backgroundThreadRef);

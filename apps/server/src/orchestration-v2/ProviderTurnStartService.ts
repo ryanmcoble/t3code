@@ -17,7 +17,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import { collaborationModels } from "@t3tools/shared/council";
+import {
+  collaborationModels,
+  councilPeersOf,
+  formatCouncilLeadRoleContext,
+} from "@t3tools/shared/council";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1447,6 +1451,8 @@ export const layer: Layer.Layer<
           const collaboration = projection.thread.collaboration;
           const orchestrationWorkers =
             collaboration?.mode === "orchestration" ? collaborationModels(collaboration) : [];
+          const councilPeers =
+            collaboration?.mode === "council" ? councilPeersOf(collaboration) : [];
           const formatWorkerSpec = (worker: (typeof orchestrationWorkers)[number]) => {
             const opts =
               worker.options && worker.options.length > 0
@@ -1459,7 +1465,12 @@ export const layer: Layer.Layer<
               ? orchestrationWorkers.length === 1
                 ? `You are the lead for this conversation. For a task that benefits from delegation, use T3 delegate_task with ${formatWorkerSpec(orchestrationWorkers[0]!)}. Give it a bounded brief. You own the final answer and verification.`
                 : `You are the lead for this conversation. For tasks that benefit from delegation, use T3 delegate_task with one or more of these configured workers: ${orchestrationWorkers.map((worker, index) => `(${index + 1}) ${formatWorkerSpec(worker)}`).join("; ")}. Give each a bounded brief. You own the final answer and verification.`
-              : "";
+              : councilPeers.length > 0 && !compact && !goalCommand
+                ? formatCouncilLeadRoleContext({
+                    leadModel: projection.thread.modelSelection,
+                    peers: councilPeers,
+                  })
+                : "";
           const context = [delivery.context, restartNote, recalledMemory, role]
             .filter((part) => part !== "")
             .join("\n\n");

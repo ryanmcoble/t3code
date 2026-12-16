@@ -2,6 +2,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type RuntimeMode,
+  type ThreadFolderId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -87,6 +88,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     threadId,
     project,
     branch,
+    folderId,
     selections,
     targets,
     sendSnapshot,
@@ -100,6 +102,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
     readonly branch: string;
+    readonly folderId?: ThreadFolderId | null;
     readonly selections: ReadonlyArray<ModelSelection>;
     readonly targets: ReadonlyArray<MultipleModelTarget>;
     readonly sendSnapshot: ComposerSendSnapshot;
@@ -184,6 +187,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                       interactionMode: target.interactionMode,
                       branch,
                       worktreePath: null,
+                      ...(folderId ? { folderId } : {}),
                       createdAt: createdAt,
                     },
                     prepareWorktree: {

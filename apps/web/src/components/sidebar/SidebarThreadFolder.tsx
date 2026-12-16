@@ -18,7 +18,9 @@ import {
   FolderPlusIcon,
   MessageCircleQuestionIcon,
   PencilIcon,
+  PlusIcon,
   ShieldQuestionIcon,
+  SquarePenIcon,
   Trash2Icon,
   Undo2Icon,
   UngroupIcon,
@@ -195,13 +197,20 @@ function FolderAggregateIcon(props: { readonly status: FolderAggregateStatus }) 
   }
 }
 
-function FolderGlyph(props: { readonly folder: ThreadFolder; readonly open: boolean }) {
-  const { folder, open } = props;
+export function FolderGlyph(props: {
+  readonly folder: ThreadFolder;
+  readonly open?: boolean;
+  readonly className?: string;
+}) {
+  const { folder, open = false, className } = props;
   if (folder.icon?.kind === "emoji") {
     return (
       <span
         aria-hidden
-        className="inline-flex size-4 shrink-0 items-center justify-center text-sm leading-none"
+        className={cn(
+          "inline-flex size-4 shrink-0 items-center justify-center text-sm leading-none",
+          className,
+        )}
       >
         {folder.icon.emoji}
       </span>
@@ -211,7 +220,7 @@ function FolderGlyph(props: { readonly folder: ThreadFolder; readonly open: bool
     ? projectIconColorClassName(folder.icon.color)
     : "text-sidebar-muted-foreground";
   const Icon = open ? FolderOpenIcon : FolderIcon;
-  return <Icon aria-hidden className={cn("size-3.5 shrink-0", colorClass)} />;
+  return <Icon aria-hidden className={cn("size-3.5 shrink-0", colorClass, className)} />;
 }
 
 export interface SidebarThreadFolderNodeProps {
@@ -220,6 +229,10 @@ export interface SidebarThreadFolderNodeProps {
   readonly toggledFolderKeys: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly onToggleCollapse: (section: SidebarSection, folderId: ThreadFolderId) => void;
+  readonly onNewThreadInFolder: (
+    folder: ThreadFolder,
+    threads: ReadonlyArray<EnvironmentThreadShell>,
+  ) => void;
   readonly onCreateSubfolder: (parentId: ThreadFolderId) => void;
   readonly onEditFolder: (folder: ThreadFolder) => void;
   readonly onDeleteFolder: (folder: ThreadFolder) => void;
@@ -241,6 +254,7 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
     toggledFolderKeys,
     routeRowThreadKey,
     onToggleCollapse,
+    onNewThreadInFolder,
     onCreateSubfolder,
     onEditFolder,
     onDeleteFolder,
@@ -285,7 +299,7 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
           tabIndex={-1}
           aria-expanded={!collapsed}
           onClick={() => onToggleCollapse(section, node.folder.id)}
-          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) pr-7 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) pr-12 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronDownIcon
             aria-hidden
@@ -328,7 +342,28 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
           </span>
         </button>
 
-        <div className="absolute inset-y-0 right-1 flex items-center opacity-0 focus-within:opacity-100 group-hover/thread-folder:opacity-100 pointer-coarse:opacity-100">
+        <div className="absolute inset-y-0 right-1 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/thread-folder:opacity-100 pointer-coarse:opacity-100">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  data-testid="folder-new-thread-button"
+                  aria-label={`New thread in ${node.folder.name}`}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onNewThreadInFolder(node.folder, node.allThreads);
+                  }}
+                />
+              }
+            >
+              <PlusIcon aria-hidden className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup side="top">New thread in {node.folder.name}</TooltipPopup>
+          </Tooltip>
           <Menu>
             <MenuTrigger
               render={
@@ -345,6 +380,11 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
               <EllipsisIcon aria-hidden className="size-3.5" />
             </MenuTrigger>
             <MenuPopup align="end">
+              <MenuItem onClick={() => onNewThreadInFolder(node.folder, node.allThreads)}>
+                <SquarePenIcon className="size-3.5" />
+                New thread in folder
+              </MenuItem>
+              <MenuSeparator />
               <MenuItem onClick={() => onCreateSubfolder(node.folder.id)}>
                 <FolderPlusIcon className="size-3.5" />
                 New subfolder…
@@ -400,6 +440,7 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
               toggledFolderKeys={toggledFolderKeys}
               routeRowThreadKey={routeRowThreadKey}
               onToggleCollapse={onToggleCollapse}
+              onNewThreadInFolder={onNewThreadInFolder}
               onCreateSubfolder={onCreateSubfolder}
               onEditFolder={onEditFolder}
               onDeleteFolder={onDeleteFolder}

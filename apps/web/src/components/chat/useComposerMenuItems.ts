@@ -70,6 +70,7 @@ export function useComposerMenuItems({
   selectedProviderSlashCommands,
   showSkillsInSlashMenu,
   questionAttachmentTarget,
+  councilParticipants,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
   readonly environmentId: EnvironmentId;
@@ -86,6 +87,9 @@ export function useComposerMenuItems({
   readonly selectedProviderSlashCommands: ServerProvider["slashCommands"];
   readonly showSkillsInSlashMenu: boolean;
   readonly questionAttachmentTarget: DraftId | null;
+  readonly councilParticipants?: ReadonlyArray<
+    Extract<ComposerCommandItem, { type: "council-participant" }>
+  >;
 }) {
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
@@ -181,7 +185,20 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const normalizedQuery = composerTrigger.query.trim().toLowerCase();
+      const matchedCouncilParticipants =
+        questionAttachmentTarget === null && councilParticipants && councilParticipants.length > 0
+          ? councilParticipants.filter((participant) => {
+              if (normalizedQuery.length === 0) return true;
+              const bareHandle = participant.handle.replace(/^@/, "").toLowerCase();
+              return (
+                bareHandle.includes(normalizedQuery) ||
+                participant.searchText.includes(normalizedQuery)
+              );
+            })
+          : [];
       return [
+        ...matchedCouncilParticipants,
         ...matchComposerThreadItems({
           shells: environmentThreadShells,
           environmentId,
