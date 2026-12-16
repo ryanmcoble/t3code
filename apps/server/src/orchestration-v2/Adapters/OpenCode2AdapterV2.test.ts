@@ -82,10 +82,27 @@ const event = (
 });
 const durable = { durable: { aggregateID: SESSION, seq: 1, version: 1 } };
 
-const mcpRules = [
+// Setup tools are scoped to the first 16 hex digits of SHA-256(app thread id).
+const SETUP_DIGESTS: Record<string, string> = {
+  "thread:opencode2-adapter": "c26f2f1fb6fbbcc2",
+  "thread:opencode2-adapter:fork": "7c81f4ba96860743",
+  "thread:delegated-task:command%3Amcp%3A48bef2bf-6d0e-4f7a-9c3b-2e5d8a1f7c40%3Adelegate-task%3Asubproject-b-round1":
+    "aa73fa1e03099934",
+};
+// Full access allows this thread's setup tools; supervised modes ask.
+const threadMcpRules = (threadId: string, server: string, setup: "allow" | "ask" = "allow") => [
   { action: "t3-code-*", resource: "*", effect: "deny" },
-  { action: "t3-code-thread_opencode2-adapter_*", resource: "*", effect: "allow" },
+  { action: "t3-setup-*", resource: "*", effect: "deny" },
+  { action: `${server}_*`, resource: "*", effect: "allow" },
+  {
+    action: `t3-setup-${SETUP_DIGESTS[threadId]}-*`,
+    resource: "*",
+    effect: setup,
+  },
 ];
+const mcpRulesFor = (setup: "allow" | "ask") =>
+  threadMcpRules(threadId, "t3-code-thread_opencode2-adapter", setup);
+const mcpRules = mcpRulesFor("allow");
 const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
 const TITLE = "Prime check";
 const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
@@ -273,7 +290,7 @@ const supervisedRules = [
   { action: "edit", resource: "*", effect: "ask" },
   { action: "external_directory", resource: "*", effect: "ask" },
   ...buildPaths,
-  ...mcpRules,
+  ...mcpRulesFor("ask"),
 ];
 
 const shellAsk = {
@@ -861,7 +878,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         reply("session.update", null),
         out("session.update", {
           sessionID: CHILD,
-          permissions: [...supervisedRules.slice(0, 3), ...mcpRules],
+          permissions: [...supervisedRules.slice(0, 3), ...mcpRulesFor("ask")],
         }),
         reply("session.update", null),
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
@@ -2444,8 +2461,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           sessionInfo({
             permissions: [
               { action: "*", resource: "*", effect: "allow" },
-              { action: "t3-code-*", resource: "*", effect: "deny" },
-              { action: `${server}_*`, resource: "*", effect: "allow" },
+              ...threadMcpRules(child, server),
             ],
           }),
         ),
@@ -3876,8 +3892,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           sessionID: FORK,
           permissions: [
             { action: "*", resource: "*", effect: "allow" },
-            { action: "t3-code-*", resource: "*", effect: "deny" },
-            { action: "t3-code-thread_opencode2-adapter_fork_*", resource: "*", effect: "allow" },
+            ...threadMcpRules(
+              "thread:opencode2-adapter:fork",
+              "t3-code-thread_opencode2-adapter_fork",
+            ),
           ],
         }),
         reply("session.update", null),
