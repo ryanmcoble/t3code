@@ -17,6 +17,7 @@ import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
   DndContext,
+  MeasuringStrategy,
   useSensor,
   useSensors,
   type DragEndEvent,
@@ -1765,8 +1766,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
     })();
   };
-  const restrictBelowPins: Modifier = (args) =>
-    restrictBelowSidebarLabel(args, dragLabelOffsetRef.current);
+  const restrictBelowPins: Modifier = (args) => {
+    const listRect = threadListRef.current?.getBoundingClientRect();
+    return restrictBelowSidebarLabel(
+      listRect ? { ...args, containerNodeRect: listRect } : args,
+      threadFoldersRef.current.length > 0 ? 0 : dragLabelOffsetRef.current,
+    );
+  };
   const dndModifiers = [
     restrictToVerticalAxis,
     restrictBelowPins,
@@ -1797,7 +1803,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
   };
 
-  const isContextDrag = dragState?.contextDrag === true || dragState?.activeSection === "working";
+  const isContextDrag =
+    dragState?.contextDrag === true ||
+    (dragState?.activeSection === "working" && threadFolders.length === 0);
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
   const finishThreadDrag = (started: boolean) => {
     dragSensorRef.current = null;
@@ -2110,7 +2118,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         });
   const sidebarSortingStrategy = createSidebarSortingStrategy({
     items: sidebarListItems,
-    enabled: !isContextDrag,
+    enabled: !isContextDrag && threadFolders.length === 0,
     boundaryLabelHeight: SIDEBAR_DRAG_LABEL_HEIGHT,
     settledOrder: draggedSettledOrder,
     ...(draggedActiveOrder === undefined ? {} : { activeOrder: draggedActiveOrder }),
@@ -2231,6 +2239,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       overId === null ? null : resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
     if (activeSection === undefined || target === null || activeThread === undefined) return;
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    const overThread = overId !== null ? threadByKey.get(overId) : undefined;
+    if (
+      overThread !== undefined &&
+      overId !== activeKey &&
+      (overThread.folderId ?? null) !== (activeThread.folderId ?? null)
+    ) {
+      if (checkThreadOperations([activeThread])) {
+        void assignThreadsToFolder([threadRef], overThread.folderId ?? null);
+      }
+    }
     const plan = planSidebarThreadDrop({
       activeKey,
       activeSection,
@@ -3520,6 +3538,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               <DndContext
                 sensors={dndSensors}
                 autoScroll={!isContextDrag}
+                measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
                 collisionDetection={dndCollisionDetection}
                 modifiers={dndModifiers}
                 onDragStart={handleThreadDragStart}
@@ -3685,6 +3704,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               allThreadsAcrossSections: allSectionThreads,
                             })
                           : null;
+                      const workingFolderLayout =
+                        hasThreadFolders && workingShelfExpanded
+                          ? buildSectionFolderLayout({
+                              section: "working",
+                              folders: threadFolders,
+                              threads: visibleWorkingThreads,
+                              allThreadsAcrossSections: allSectionThreads,
+                            })
+                          : null;
                       const snoozedFolderLayout =
                         hasThreadFolders && snoozedShelfExpanded
                           ? buildSectionFolderLayout({
@@ -3721,6 +3749,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           "active",
                           new Set(
                             activeFolderLayout.roots
+                              .flatMap((root) => root.allThreads)
+                              .map((thread) =>
+                                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+                              ),
+                          ),
+                        );
+                      }
+                      if (workingFolderLayout) {
+                        folderedKeysBySection.set(
+                          "working",
+                          new Set(
+                            workingFolderLayout.roots
                               .flatMap((root) => root.allThreads)
                               .map((thread) =>
                                 scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
@@ -3832,7 +3872,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 key="pinned-header"
                                 marker="pinned-header"
                                 label="Pinned"
-                                visible={from !== null}
+                                visible={from !== null && !hasThreadFolders}
                                 isDropTarget={dragTargetSection === "pinned"}
                               />,
                             );
@@ -3844,7 +3884,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 key="pinned-divider"
                                 marker="pinned-divider"
                                 label="Active"
-                                visible={from !== null}
+                                visible={from !== null && !hasThreadFolders}
                                 isDropTarget={dragTargetSection === "active"}
                               />,
                             );
@@ -3882,6 +3922,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 }}
                               />,
                             );
+                            pushFolderNodes("working", workingFolderLayout);
                             break;
                           case "snoozed-header":
                             items.push(

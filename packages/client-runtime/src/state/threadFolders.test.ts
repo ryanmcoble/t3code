@@ -69,6 +69,21 @@ describe("threadFolders", () => {
     expect(workSettled.totalCount).toBe(2);
     expect(workSettled.allThreads.map((t) => t.id)).toEqual(["t-settled-1", "t-settled-billing"]);
     expect(settledLayout.ungrouped.map((t) => t.id)).toEqual(["t-settled-ungrouped"]);
+
+    // Working mirrors the same nested folder hierarchy and starts expanded.
+    const workingThreads = [{ id: "t-working-1", folderId: fid("auth") }];
+    const workingLayout = buildSectionFolderLayout({
+      section: "working",
+      folders,
+      threads: workingThreads,
+      allThreadsAcrossSections: [...allThreads, ...workingThreads],
+    });
+    expect(workingLayout.roots.map((node) => node.folder.id)).toEqual([fid("work")]);
+    expect(workingLayout.roots[0]?.children.map((node) => node.folder.id)).toEqual([fid("auth")]);
+    expect(workingLayout.roots[0]?.children[0]?.directThreads.map((t) => t.id)).toEqual([
+      "t-working-1",
+    ]);
+    expect(threadFolderCollapsed("working", fid("auth"), undefined)).toBe(false);
   });
 
   it("excludes self and descendants from parent picker options and breaks cycles on upsert", () => {

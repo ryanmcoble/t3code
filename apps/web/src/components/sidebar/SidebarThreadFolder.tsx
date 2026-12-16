@@ -276,7 +276,7 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
         ref={setDropRef}
         className={cn(
           "group/thread-folder relative flex h-8 items-center rounded-(--control-radius) transition-colors",
-          isOver && "bg-sidebar-row-hover ring-1 ring-inset ring-ring",
+          isOver && "bg-primary/15 text-foreground ring-2 ring-inset ring-primary",
         )}
       >
         <button
@@ -298,7 +298,12 @@ export const SidebarThreadFolderNode = memo(function SidebarThreadFolderNode(
           <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-foreground/90">
             {node.folder.name}
           </span>
-          {collapsed && aggregateStatus !== null ? (
+          {isOver ? (
+            <span className="shrink-0 rounded-sm bg-primary/15 px-1.5 py-0.5 text-2xs font-medium text-primary">
+              Drop here
+            </span>
+          ) : null}
+          {!isOver && collapsed && aggregateStatus !== null ? (
             <Tooltip>
               <TooltipTrigger
                 render={
