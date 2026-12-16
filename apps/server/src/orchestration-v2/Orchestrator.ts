@@ -2,6 +2,8 @@ import {
   comparableCouncilPair,
   councilComparisonId,
   councilPeerMessageId,
+  isCouncilPeerThreadId,
+  MAX_THREAD_HISTORY_SOURCES,
 } from "@t3tools/shared/council";
 import type {
   GuestShareId,
@@ -70,6 +72,7 @@ import {
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
+  type ProviderThreadId,
   RunId,
   RuntimeMode,
   ThreadLinkedPullRequest,
@@ -823,6 +826,28 @@ function latestStableRun(
       .filter((run) => run.status === "completed" && run.checkpointId !== null)
       .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null
   );
+}
+
+/** The newest run another thread can import history through. */
+function latestImportableRun(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): OrchestrationV2Run | undefined {
+  return (
+    runs
+      // A run waiting on input is still growing; importing it would skip its remaining turns.
+      .filter((run) => run.status !== "waiting" && isForkableSourceRunStatus(run.status))
+      .reduce<OrchestrationV2Run | undefined>(
+        (latest, run) => (!latest || latest.ordinal < run.ordinal ? run : latest),
+        undefined,
+      )
+  );
+}
+
+function upsertHistorySource(
+  sources: ReadonlyArray<{ readonly threadId: ThreadId; readonly runId: RunId }> | undefined,
+  source: { readonly threadId: ThreadId; readonly runId: RunId },
+) {
+  return [...(sources ?? []).filter((entry) => entry.threadId !== source.threadId), source];
 }
 
 function runForSourcePoint(
@@ -3370,8 +3395,47 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
     let collaboration = thread.collaboration;
+    let importedHistorySources = thread.importedHistorySources;
+    if (command.type === "thread.metadata.update" && command.historySources !== undefined) {
+      const removed = new Set(command.historySources.remove ?? []);
+      let next = (importedHistorySources ?? []).filter((source) => !removed.has(source.threadId));
+      for (const threadId of new Set(command.historySources.add ?? [])) {
+        const source = yield* projectionStore
+          .getThreadRecords(threadId, ["runs"])
+          .pipe(mapDispatchError(command));
+        const run = latestImportableRun(source.runs);
+        if (
+          threadId === thread.id ||
+          source.thread.deletedAt !== null ||
+          source.thread.projectId !== thread.projectId ||
+          !run
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `"${source.thread.title}" can't be merged. Choose a different thread with saved work in this project.`,
+          });
+        }
+        next = upsertHistorySource(next, { threadId, runId: run.id });
+      }
+      if (next.length > MAX_THREAD_HISTORY_SOURCES) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `A thread can merge history from up to ${MAX_THREAD_HISTORY_SOURCES} threads.`,
+        });
+      }
+      importedHistorySources = next;
+    }
     if (command.type === "thread.metadata.update" && command.collaboration !== undefined) {
       const selection = command.collaboration;
+      if (selection !== null && isCouncilPeerThreadId(thread.id)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This thread is a Council peer. Change collaboration from its lead thread.",
+        });
+      }
       const records = yield* projectionStore
         .getThreadRecords(thread.id, ["runs"])
         .pipe(mapDispatchError(command));
@@ -3388,7 +3452,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : null;
       if (selection?.mode === "council") {
         const peerThreadId = ThreadId.make(`council-peer:${command.commandId}`);
-        const source = latestStableRun(records);
+        const source = latestImportableRun(records.runs) ?? null;
         yield* dispatchThreadCreate(
           {
             type: "thread.create",
@@ -3397,8 +3461,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             projectId: thread.projectId,
             title: `Council peer · ${thread.title}`,
             modelSelection: selection.model,
-            runtimeMode: "approval-required",
-            interactionMode: "default",
+            // The peer works under the lead's permissions; its approvals would otherwise stall
+            // in a thread the user isn't watching.
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
             branch: thread.branch,
             worktreePath: thread.worktreePath,
             createdBy: "user",
@@ -3422,6 +3488,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         collaboration = { mode: "council", model: selection.model, peerThreadId };
+      }
+      const previousPeer =
+        thread.collaboration?.mode === "council" ? thread.collaboration.peerThreadId : null;
+      const nextPeer = collaboration?.mode === "council" ? collaboration.peerThreadId : null;
+      if (previousPeer !== null && previousPeer !== nextPeer) {
+        importedHistorySources = importedHistorySources?.filter(
+          (source) => source.threadId !== previousPeer,
+        );
       }
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
@@ -3575,6 +3649,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.collaboration === undefined
               ? {}
               : { collaboration: collaboration ?? null }),
+            ...(command.historySources === undefined && command.collaboration === undefined
+              ? {}
+              : importedHistorySources === undefined
+                ? {}
+                : { importedHistorySources }),
             ...(command.continueChecklist === undefined
               ? {}
               : {
@@ -5281,6 +5360,100 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
   });
 
+  const prepareImportedHistory = Effect.fn("Orchestrator.prepareImportedHistory")(
+    function* (input: {
+      readonly command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
+      readonly projection: OrchestrationV2ThreadProjection;
+      readonly runId: RunId;
+      readonly toProviderThreadId: ProviderThreadId;
+      readonly toProviderInstanceId: ProviderInstanceId;
+      readonly now: DateTime.Utc;
+    }) {
+      const importedSources = input.projection.thread.importedHistorySources ?? [];
+      if (importedSources.length === 0) return [];
+      // Command projections omit handoffs; they are only needed to find what was already sent.
+      const storedHandoffs = yield* Effect.result(
+        projectionStore.getThreadRecords(input.command.threadId, ["contextHandoffs"]),
+      );
+      const existingHandoffs =
+        storedHandoffs._tag === "Success" ? storedHandoffs.success.contextHandoffs : [];
+      // Imported history is delivered incrementally: each provider thread receives every source
+      // run once, so merges into a running thread and Council exchanges reach established sessions.
+      return (yield* Effect.forEach(importedSources, (sourceRef) =>
+        Effect.gen(function* () {
+          const loaded = yield* Effect.result(
+            projectionStore.getThreadRecords(sourceRef.threadId, ["runs"]),
+          );
+          if (loaded._tag === "Failure") return null;
+          const source = loaded.success;
+          const through = source.runs.find((candidate) => candidate.id === sourceRef.runId);
+          if (
+            !through ||
+            source.thread.deletedAt !== null ||
+            source.thread.projectId !== input.projection.thread.projectId ||
+            !isForkableSourceRunStatus(through.status)
+          ) {
+            // A removed or rewound source must not block the conversation that imported it.
+            return null;
+          }
+          const sourceProviderThreadIds = new Set(
+            source.runs.flatMap((candidate) =>
+              candidate.providerThreadId ? [candidate.providerThreadId] : [],
+            ),
+          );
+          const deliveredThrough = existingHandoffs.reduce(
+            (latest, handoff) =>
+              handoff.strategy === "manual_context" &&
+              handoff.toProviderThreadId === input.toProviderThreadId &&
+              (handoff.status === "ready" || handoff.status === "pending") &&
+              handoff.fromProviderThreadIds.some((id) => sourceProviderThreadIds.has(id))
+                ? Math.max(latest, handoff.coveredRunOrdinals.to)
+                : latest,
+            0,
+          );
+          const runs = source.runs
+            .filter(
+              (candidate) =>
+                candidate.ordinal > deliveredThrough &&
+                candidate.ordinal <= through.ordinal &&
+                candidate.status !== "rolled_back",
+            )
+            .toSorted((left, right) => left.ordinal - right.ordinal);
+          if (runs.length === 0) return null;
+          const items = yield* readHandoffItems(sourceRef.threadId, [
+            ...(deliveredThrough === 0 ? [null] : []),
+            ...runs.map((candidate) => candidate.id),
+          ]);
+          if (items.length === 0) return null;
+          return yield* contextHandoffService
+            .prepareForkDelta({
+              sourceThreadId: sourceRef.threadId,
+              sourceThreadTitle: source.thread.title,
+              targetThreadId: input.command.threadId,
+              targetRunId: input.runId,
+              transferId: null,
+              fromProviderThreadIds: [
+                ...new Set(
+                  runs.flatMap((candidate) =>
+                    candidate.providerThreadId ? [candidate.providerThreadId] : [],
+                  ),
+                ),
+              ],
+              toProviderThreadId: input.toProviderThreadId,
+              fromProviderInstanceId: through.providerInstanceId,
+              toProviderInstanceId: input.toProviderInstanceId,
+              // The watermark is the imported run, even when its last turns had no visible items.
+              coveredRunOrdinals: { from: runs[0]!.ordinal, to: through.ordinal },
+              deltaItems: items,
+              historyImportCount: importedSources.length + 1,
+              createdAt: input.now,
+            })
+            .pipe(mapDispatchError(input.command));
+        }),
+      )).filter((handoff) => handoff !== null);
+    },
+  );
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -6278,6 +6451,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })
             .pipe(mapDispatchError(command))
         : null;
+      const importedHandoffs = yield* prepareImportedHistory({
+        command,
+        projection,
+        runId,
+        toProviderThreadId: providerThreadId,
+        toProviderInstanceId: modelSelection.instanceId,
+        now,
+      });
+      const fastHandoffIds = [
+        ...(legacyImportHandoff === null ? [] : [legacyImportHandoff.id]),
+        ...importedHandoffs.map((handoff) => handoff.id),
+      ];
       const providerThread: OrchestrationV2ProviderThread =
         activeProviderThread === undefined
           ? {
@@ -6292,7 +6477,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               status: "not_loaded",
               firstRunOrdinal: ordinal,
               lastRunOrdinal: ordinal,
-              handoffIds: legacyImportHandoff === null ? [] : [legacyImportHandoff.id],
+              handoffIds: fastHandoffIds,
               forkedFrom: null,
               createdAt: now,
               updatedAt: now,
@@ -6301,9 +6486,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ...activeProviderThread,
               providerSessionId,
               lastRunOrdinal: ordinal,
-              handoffIds: appendContextHandoffId(
+              handoffIds: fastHandoffIds.reduce(
+                (ids, id) => appendContextHandoffId(ids, id),
                 activeProviderThread.handoffIds,
-                legacyImportHandoff?.id ?? null,
               ),
               updatedAt: now,
             };
@@ -6348,7 +6533,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         startedAt: null,
         completedAt: null,
         checkpointId: null,
-        contextHandoffId: legacyImportHandoff?.id ?? null,
+        contextHandoffId: legacyImportHandoff?.id ?? importedHandoffs[0]?.id ?? null,
         ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
         ...(command.restartContinuationOfRunId === undefined
           ? {}
@@ -6481,6 +6666,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: modelSelection.instanceId,
           occurredAt: now,
           payload: legacyImportHandoff,
+        });
+      }
+      for (const handoff of importedHandoffs) {
+        yield* emitEvent({
+          type: "context-handoff.updated",
+          threadId: command.threadId,
+          runId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: handoff,
         });
       }
       yield* emitEvent({
@@ -6882,60 +7077,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })
             .pipe(mapDispatchError(command))
         : null;
-    const importedSources = projection.thread.importedHistorySources ?? [];
-    const importedHandoffs =
-      targetProviderThread !== undefined && targetProviderThread.firstRunOrdinal !== null
-        ? []
-        : yield* Effect.forEach(importedSources, (sourceRef) =>
-            Effect.gen(function* () {
-              const source = yield* projectionStore
-                .getThreadRecords(sourceRef.threadId, ["runs"])
-                .pipe(mapDispatchError(command));
-              const through = source.runs.find((candidate) => candidate.id === sourceRef.runId);
-              if (
-                !through ||
-                source.thread.deletedAt !== null ||
-                source.thread.projectId !== projection.thread.projectId ||
-                !isForkableSourceRunStatus(through.status)
-              ) {
-                return yield* new OrchestratorDispatchError({
-                  commandId: command.commandId,
-                  commandType: command.type,
-                  cause: "An imported history source is no longer available at its saved run.",
-                });
-              }
-              const runs = source.runs.filter(
-                (candidate) =>
-                  candidate.ordinal <= through.ordinal && candidate.status !== "rolled_back",
-              );
-              const items = yield* readHandoffItems(sourceRef.threadId, [
-                null,
-                ...runs.map((candidate) => candidate.id),
-              ]);
-              return yield* contextHandoffService
-                .prepareForkDelta({
-                  sourceThreadId: sourceRef.threadId,
-                  targetThreadId: command.threadId,
-                  targetRunId: runId,
-                  transferId: null,
-                  fromProviderThreadIds: [
-                    ...new Set(
-                      runs.flatMap((candidate) =>
-                        candidate.providerThreadId ? [candidate.providerThreadId] : [],
-                      ),
-                    ),
-                  ],
-                  toProviderThreadId: ensuredProviderThread.id,
-                  fromProviderInstanceId: through.providerInstanceId,
-                  toProviderInstanceId: modelSelection.instanceId,
-                  coveredRunOrdinals: visibleDeltaRunOrdinals(source, items),
-                  deltaItems: items,
-                  historyImportCount: importedSources.length + 1,
-                  createdAt: now,
-                })
-                .pipe(mapDispatchError(command));
-            }),
-          );
+    const importedHandoffs = yield* prepareImportedHistory({
+      command,
+      projection,
+      runId,
+      toProviderThreadId: ensuredProviderThread.id,
+      toProviderInstanceId: modelSelection.instanceId,
+      now,
+    });
     const providerThread: OrchestrationV2ProviderThread = {
       ...ensuredProviderThread,
       status: "active",
@@ -13113,8 +13262,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             peerThread.projectId !== thread.projectId ||
             peerThread.archivedAt !== null ||
             peerThread.deletedAt !== null ||
-            peerThread.providerInstanceId !== peer.model.instanceId ||
-            peerThread.runtimeMode !== "approval-required"
+            peerThread.providerInstanceId !== peer.model.instanceId
           ) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
@@ -13171,6 +13319,71 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandType: command.type,
               cause: "Send attachments and composer context to @lead only.",
             });
+          }
+          // Each side imports the other's newest saved work, so every turn sees what the other
+          // participant said since its last turn. Cross-checks already quote the answers.
+          if (!crossCheck) {
+            const leadRuns = onlyLead
+              ? null
+              : yield* projectionStore
+                  .getThreadRecords(thread.id, ["runs"])
+                  .pipe(mapDispatchError(command));
+            const peerRuns = onlyPeer
+              ? null
+              : yield* projectionStore
+                  .getThreadRecords(peerThread.id, ["runs"])
+                  .pipe(mapDispatchError(command));
+            const leadSource = leadRuns && latestImportableRun(leadRuns.runs);
+            const peerSource = peerRuns && latestImportableRun(peerRuns.runs);
+            const occurredAt = yield* DateTime.now;
+            if (peerSource) {
+              const current = yield* getProjectionWithPendingEvents(thread.id, events);
+              yield* emit(
+                events,
+                command,
+              )({
+                type: "thread.metadata-updated",
+                threadId: thread.id,
+                occurredAt,
+                payload: {
+                  ...current.thread,
+                  importedHistorySources: upsertHistorySource(
+                    current.thread.importedHistorySources,
+                    { threadId: peerThread.id, runId: peerSource.id },
+                  ),
+                },
+              });
+            }
+            if (!onlyLead) {
+              const current = yield* getProjectionWithPendingEvents(peerThread.id, events);
+              const permissionsChanged =
+                current.thread.runtimeMode !== thread.runtimeMode ||
+                current.thread.interactionMode !== thread.interactionMode;
+              if (leadSource || permissionsChanged) {
+                yield* emit(
+                  events,
+                  command,
+                )({
+                  type: "thread.metadata-updated",
+                  threadId: peerThread.id,
+                  occurredAt,
+                  payload: {
+                    ...current.thread,
+                    // The peer follows the lead's current permissions on every shared turn.
+                    runtimeMode: thread.runtimeMode,
+                    interactionMode: thread.interactionMode,
+                    ...(leadSource
+                      ? {
+                          importedHistorySources: upsertHistorySource(
+                            current.thread.importedHistorySources,
+                            { threadId: thread.id, runId: leadSource.id },
+                          ),
+                        }
+                      : {}),
+                  },
+                });
+              }
+            }
           }
           // A shared prompt needs one new run on each side even if an agent is already responding.
           const { deliveryIntent: _intent, ...shared } = dispatched;

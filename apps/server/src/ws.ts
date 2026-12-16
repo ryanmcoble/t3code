@@ -1925,6 +1925,24 @@ export const layerWsRpc = (
                     const sequence = result.sequence;
                     if (
                       command.type === "thread.metadata.update" &&
+                      command.historySources !== undefined
+                    ) {
+                      const event = result.storedEvents.findLast(
+                        ({ event }) =>
+                          event.threadId === command.threadId &&
+                          event.type === "thread.metadata-updated",
+                      )?.event;
+                      if (event?.type === "thread.metadata-updated") {
+                        return {
+                          sequence,
+                          savedHistorySources: (event.payload.importedHistorySources ?? []).map(
+                            (source) => source.threadId,
+                          ),
+                        };
+                      }
+                    }
+                    if (
+                      command.type === "thread.metadata.update" &&
                       command.collaboration !== undefined
                     ) {
                       // Enabling Council can also update the new peer in this dispatch.

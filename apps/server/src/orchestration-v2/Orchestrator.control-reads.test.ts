@@ -1272,7 +1272,286 @@ it.effect("persists Council peers, routes mentions, and cross-checks completed a
     assert.isTrue(lead.messages.some((item) => item.text.endsWith("The peer found a test gap.")));
     assert.isTrue(peer.messages.some((item) => item.text.endsWith("The lead found a dependency.")));
     assert.isTrue(peer.runs.every((run) => run.providerInstanceId === reviewInstanceId));
-    assert.equal(peer.thread.runtimeMode, "approval-required");
+    // The peer works under the lead's permissions instead of stalling on hidden approvals.
+    assert.equal(peer.thread.runtimeMode, "full-access");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("exchanges Council answers each turn and keeps the peer on the lead's permissions", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:council-exchange");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-council-exchange"),
+      threadId,
+      projectId: ProjectId.make("project:council-exchange"),
+      title: "Council exchange",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    // Work done before Council is turned on must reach the new peer.
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-exchange:before"),
+      threadId,
+      messageId: MessageId.make("message:exchange:before"),
+      text: "Earlier decision: keep the v2 parser",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const before = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("event:exchange-before-complete"),
+          type: "run.updated",
+          threadId,
+          runId: before.id,
+          occurredAt: yield* DateTime.now,
+          payload: { ...before, status: "completed", completedAt: yield* DateTime.now },
+        },
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("configure-council-exchange"),
+      threadId,
+      collaboration: { mode: "council", model: { instanceId: reviewInstanceId, model: "review" } },
+    });
+    const setup = (yield* projections.getThread(threadId)).collaboration;
+    if (setup?.mode !== "council") return assert.fail("Council was not saved");
+    const peerThreadId = setup.peerThreadId;
+    const peerSetup = yield* projections.getThread(peerThreadId);
+    assert.equal(peerSetup.runtimeMode, "full-access");
+    const nested = yield* orchestrator
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("nested-council"),
+        threadId: peerThreadId,
+        collaboration: { mode: "council", model: { instanceId: reviewInstanceId, model: "x" } },
+      })
+      .pipe(Effect.flip);
+    assert.equal(nested._tag, "OrchestratorDispatchError");
+    const send = (text: string, label: string) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`send-exchange:${label}`),
+        threadId,
+        messageId: MessageId.make(`message:exchange:${label}`),
+        text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    const answer = (answerThreadId: ThreadId, text: string) =>
+      Effect.gen(function* () {
+        const records = yield* projections.getThreadRecords(answerThreadId, ["runs", "turnItems"]);
+        const run = records.runs.at(-1)!;
+        const prompt = records.turnItems.find(
+          (item) => item.type === "user_message" && item.runId === run.id,
+        )!;
+        const now = yield* DateTime.now;
+        const messageId = MessageId.make(`message:exchange-answer:${run.id}`);
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:exchange-item:${run.id}`),
+              type: "turn-item.updated",
+              threadId: answerThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...prompt,
+                id: TurnItemId.make(`item:exchange-answer:${run.id}`),
+                type: "assistant_message",
+                messageId,
+                text,
+                streaming: false,
+                ordinal: prompt.ordinal + 1,
+              } as never,
+            },
+            {
+              id: EventId.make(`event:exchange-complete:${run.id}`),
+              type: "run.updated",
+              threadId: answerThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+      });
+    const historyTexts = (target: ThreadId) =>
+      projections
+        .getThreadProjection(target)
+        .pipe(
+          Effect.map((projection) =>
+            projection.contextHandoffs.flatMap(
+              (handoff) => handoff.history?.messages.map((message) => message.text) ?? [],
+            ),
+          ),
+        );
+
+    yield* send("Research the parser", "first");
+    assert.include(yield* historyTexts(peerThreadId), "Earlier decision: keep the v2 parser");
+    yield* answer(threadId, "Lead: the parser drops trailing commas.");
+    yield* answer(peerThreadId, "Peer: the parser tests skip unicode.");
+    // Tighten permissions on the lead; the peer follows on the next shared turn.
+    yield* orchestrator.dispatch({
+      type: "thread.runtime-mode.set",
+      commandId: CommandId.make("tighten-lead"),
+      threadId,
+      runtimeMode: "approval-required",
+    });
+    yield* send("Agree on a fix", "second");
+
+    assert.include(yield* historyTexts(threadId), "Peer: the parser tests skip unicode.");
+    assert.include(yield* historyTexts(peerThreadId), "Lead: the parser drops trailing commas.");
+    assert.equal((yield* projections.getThread(peerThreadId)).runtimeMode, "approval-required");
+
+    yield* answer(threadId, "Lead: patch the tokenizer.");
+    yield* answer(peerThreadId, "Peer: also add a unicode test.");
+    yield* send("Ship it", "third");
+    const leadHistory = yield* historyTexts(threadId);
+    // Each answer reaches the other side once.
+    assert.equal(
+      leadHistory.filter((text) => text === "Peer: the parser tests skip unicode.").length,
+      1,
+    );
+    assert.include(leadHistory, "Peer: also add a unicode test.");
+    assert.include(yield* historyTexts(peerThreadId), "Lead: patch the tokenizer.");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("merges other threads' history into an established thread once", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectId = ProjectId.make("project:history-merge");
+    const makeThread = (name: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:merge:${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create-merge:${name}`),
+          threadId,
+          projectId,
+          title: `Feature ${name}`,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        return threadId;
+      });
+    const sendAndComplete = (threadId: ThreadId, text: string, label: string) =>
+      Effect.gen(function* () {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send-merge:${label}`),
+          messageId: MessageId.make(`message-merge:${label}`),
+          threadId,
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:merge-complete:${label}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+      });
+    const manualHandoffs = (threadId: ThreadId) =>
+      projections
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map((projection) =>
+            projection.contextHandoffs.filter((handoff) => handoff.strategy === "manual_context"),
+          ),
+        );
+    const auth = yield* makeThread("auth");
+    const billing = yield* makeThread("billing");
+    const target = yield* makeThread("reports");
+    yield* sendAndComplete(auth, "Auth uses short-lived tokens", "auth-1");
+    yield* sendAndComplete(billing, "Billing retries webhooks", "billing-1");
+    yield* sendAndComplete(target, "Start the reports feature", "target-1");
+
+    const self = yield* orchestrator
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("merge-self"),
+        threadId: target,
+        historySources: { add: [target] },
+      })
+      .pipe(Effect.flip);
+    assert.equal(self._tag, "OrchestratorDispatchError");
+
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("merge-two"),
+      threadId: target,
+      historySources: { add: [auth, billing] },
+    });
+    assert.deepEqual(
+      (yield* projections.getThread(target)).importedHistorySources?.map((s) => s.threadId),
+      [auth, billing],
+    );
+    yield* sendAndComplete(target, "Use auth and billing decisions", "target-2");
+    const merged = yield* manualHandoffs(target);
+    assert.includeMembers(
+      merged.flatMap((handoff) => handoff.history?.messages.map((message) => message.text) ?? []),
+      ["Auth uses short-lived tokens", "Billing retries webhooks"],
+    );
+    assert.isTrue(merged.every((handoff) => handoff.summaryText.includes("t3_thread_search")));
+
+    // Nothing new to send on the next turn.
+    yield* sendAndComplete(target, "Continue", "target-3");
+    assert.lengthOf(yield* manualHandoffs(target), 2);
+
+    // Re-merging picks up only the source's newer work.
+    yield* sendAndComplete(auth, "Auth adds refresh rotation", "auth-2");
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("refresh-auth"),
+      threadId: target,
+      historySources: { add: [auth], remove: [billing] },
+    });
+    yield* sendAndComplete(target, "Account for rotation", "target-4");
+    const refreshed = yield* manualHandoffs(target);
+    assert.lengthOf(refreshed, 3);
+    const latest = refreshed.at(-1)!.history?.messages.map((message) => message.text) ?? [];
+    assert.include(latest, "Auth adds refresh rotation");
+    assert.notInclude(latest, "Auth uses short-lived tokens");
+    assert.deepEqual(
+      (yield* projections.getThread(target)).importedHistorySources?.map((s) => s.threadId),
+      [auth],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

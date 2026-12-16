@@ -52,6 +52,8 @@ export interface ContextHandoffServiceV2Shape {
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   readonly prepareForkDelta: (input: {
     readonly sourceThreadId: ThreadId;
+    /** Set for imported history; names the source so the agent can search it. */
+    readonly sourceThreadTitle?: string;
     readonly targetThreadId: ThreadId;
     readonly targetRunId: RunId;
     readonly transferId: OrchestrationV2ContextHandoff["transferId"];
@@ -117,14 +119,27 @@ function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
 
 function makeForkDeltaSummary(input: {
   readonly sourceThreadId: ThreadId;
+  readonly sourceThreadTitle?: string;
   readonly targetThreadId: ThreadId;
   readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
   readonly deltaItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly historyImportCount?: number;
 }): string {
   const itemLines = input.deltaItems.flatMap((item) => {
     const line = summarizeDeltaItem(item);
     return line === null ? [] : [line];
   });
+  if (input.historyImportCount !== undefined) {
+    return [
+      "Imported history from another thread in this project.",
+      `Source thread: ${input.sourceThreadTitle ? `${input.sourceThreadTitle} (${input.sourceThreadId})` : input.sourceThreadId}`,
+      `Covered source runs: ${input.coveredRunOrdinals.from}-${input.coveredRunOrdinals.to}`,
+      `To search beyond this excerpt, use t3_thread_search or t3_thread_read with threadId "${input.sourceThreadId}" when those tools are available.`,
+      "",
+      "Source activity:",
+      ...(itemLines.length === 0 ? ["- No user-visible items."] : itemLines),
+    ].join("\n");
+  }
   return [
     "Merge-back context from forked conversation.",
     `Source thread: ${input.sourceThreadId}`,
@@ -268,6 +283,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     const prepareForkDelta = Effect.fn("orchestrationV2.contextHandoff.prepareForkDelta")(
       function* (input: {
         readonly sourceThreadId: ThreadId;
+        readonly sourceThreadTitle?: string;
         readonly targetThreadId: ThreadId;
         readonly targetRunId: RunId;
         readonly transferId: OrchestrationV2ContextHandoff["transferId"];

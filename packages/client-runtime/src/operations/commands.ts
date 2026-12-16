@@ -133,6 +133,11 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly expectedEmpty?: boolean;
   readonly continueChecklist?: boolean;
   readonly collaboration?: import("@t3tools/contracts").ThreadCollaborationSelection | null;
+  /** Merge (add) or drop (remove) other threads' saved history. */
+  readonly historySources?: {
+    readonly add?: ReadonlyArray<ThreadId>;
+    readonly remove?: ReadonlyArray<ThreadId>;
+  };
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
@@ -606,7 +611,8 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.linkedPullRequest !== undefined ||
       input.limitRecovery !== undefined ||
       input.continueChecklist !== undefined ||
-      input.collaboration !== undefined
+      input.collaboration !== undefined ||
+      input.historySources !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
@@ -615,6 +621,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
           ? {}
           : { continueChecklist: input.continueChecklist }),
         ...(input.collaboration === undefined ? {} : { collaboration: input.collaboration }),
+        ...(input.historySources === undefined ? {} : { historySources: input.historySources }),
         commandId,
         threadId: input.threadId,
         ...(input.title === undefined ? {} : { title: input.title }),
@@ -646,6 +653,26 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
             saved == null
               ? "Collaboration is still off. Check that this thread’s server has finished updating, then choose the model again."
               : "The server saved a different collaboration setting. Check Thread Details before sending.",
+        });
+      }
+    }
+    if (input.historySources !== undefined) {
+      // Older servers acknowledge unknown metadata fields without applying them.
+      const saved = new Set(
+        result?.savedHistorySources ??
+          ((yield* getProjection(input.threadId)).thread.importedHistorySources ?? []).map(
+            (source) => source.threadId,
+          ),
+      );
+      if (
+        (input.historySources.add ?? []).some((id) => !saved.has(id)) ||
+        (input.historySources.remove ?? []).some((id) => saved.has(id))
+      ) {
+        return yield* new OrchestrationV2DispatchCommandError({
+          commandId,
+          commandType: "thread.metadata.update",
+          message:
+            "This thread’s server didn’t save the merged history. Check that it has finished updating, then try again.",
         });
       }
     }

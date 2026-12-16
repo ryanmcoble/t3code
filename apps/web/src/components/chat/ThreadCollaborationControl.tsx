@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { Link } from "@tanstack/react-router";
 import type { ScopedThreadRef, ThreadCollaborationSelection } from "@t3tools/contracts";
+import { isCouncilPeerThreadId } from "@t3tools/shared/council";
 import { ChevronRightIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { useQuietThreadProjection } from "../../state/entities";
@@ -45,6 +46,20 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
     if (result._tag === "Success") setPicking(null);
   };
   if (!thread) return null;
+  if (isCouncilPeerThreadId(threadRef.threadId)) {
+    return (
+      <ThreadDetailsSection
+        headingId="thread-details-collaboration"
+        title="Collaboration"
+        showHeading={false}
+      >
+        <p className="flex items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground">
+          <UsersIcon className="size-3.5 shrink-0" aria-hidden />
+          Council peer. Its lead thread manages it and sets its permissions.
+        </p>
+      </ThreadDetailsSection>
+    );
+  }
   const mode = collaboration?.mode ?? "off";
   return (
     <ThreadDetailsSection

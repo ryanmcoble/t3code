@@ -4,11 +4,14 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { ThreadTasksPanel } from "./ThreadTasksPanel";
 import { ThreadMemoryStatus } from "./ThreadMemoryStatus";
+import { ThreadHistoryPicker } from "./ThreadHistoryPicker";
+import { isCouncilPeerThreadId } from "@t3tools/shared/council";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   ScopedThreadRef,
   ServerProvider,
   ThreadCollaborationSelection,
+  ThreadId,
 } from "@t3tools/contracts";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, View } from "react-native";
@@ -30,6 +33,9 @@ export function ThreadCollaborationControl({
   readonly threadRef: ScopedThreadRef;
   readonly providers: ReadonlyArray<ServerProvider>;
 }) {
+  const [merging, setMerging] = useState(false);
+  const [mergeSaving, setMergeSaving] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const thread = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef))?.projection
     .thread;
   const collaboration = thread?.collaboration;
@@ -59,7 +65,29 @@ export function ThreadCollaborationControl({
     }
     if (result._tag === "Success") setOpen(false);
   };
+  const updateHistory = async (historySources: {
+    readonly add?: ReadonlyArray<ThreadId>;
+    readonly remove?: ReadonlyArray<ThreadId>;
+  }) => {
+    if (mergeSaving) return false;
+    setMergeError(null);
+    setMergeSaving(true);
+    const result = await update({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, historySources },
+    }).finally(() => setMergeSaving(false));
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const cause = squashAtomCommandFailure(result);
+      setMergeError(cause instanceof Error ? cause.message : "Unable to update merged history.");
+    }
+    return result._tag === "Success";
+  };
   if (!thread) return null;
+  const isPeer = isCouncilPeerThreadId(threadRef.threadId);
+  const councilPeer = collaboration?.mode === "council" ? collaboration.peerThreadId : null;
+  const mergedSources = (thread.importedHistorySources ?? [])
+    .map((source) => source.threadId)
+    .filter((id) => id !== councilPeer && !isCouncilPeerThreadId(id));
   const label =
     collaboration?.mode === "council"
       ? "Council"
@@ -83,7 +111,28 @@ export function ThreadCollaborationControl({
       </Pressable>
       {expanded ? (
         <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
-          {canOperate ? (
+          {isPeer ? (
+            <Text className="px-4 py-2 text-xs text-foreground-muted">
+              Council peer. Its lead thread manages it and sets its permissions.
+            </Text>
+          ) : null}
+          {canOperate && !isPeer ? (
+            <ListActionRow
+              label={`Merge history…${mergedSources.length ? ` · ${mergedSources.length} merged` : ""}`}
+              onPress={() => {
+                setMergeError(null);
+                setMerging(true);
+              }}
+            />
+          ) : null}
+          {canOperate && mergedSources.length && !isPeer ? (
+            <ListActionRow
+              label="Stop merging all"
+              disabled={mergeSaving}
+              onPress={() => void updateHistory({ remove: mergedSources })}
+            />
+          ) : null}
+          {canOperate && !isPeer ? (
             <ListActionRow
               label={`Collaboration · ${collaboration ? label + " · " + collaboration.model.model : "Off"}`}
               onPress={() => {
@@ -107,6 +156,25 @@ export function ThreadCollaborationControl({
           <ThreadTasksPanel threadRef={threadRef} />
           <ThreadMemoryStatus {...threadRef} activityKey={activityKey} />
         </ScrollView>
+      ) : null}
+      {merging ? (
+        <ThreadHistoryPicker
+          threadRef={threadRef}
+          merge={{
+            merged: mergedSources,
+            exclude: councilPeer,
+            saving: mergeSaving,
+            error: mergeError,
+          }}
+          onClose={() => {
+            if (!mergeSaving) setMerging(false);
+          }}
+          onFork={(ids) => {
+            void updateHistory({ add: ids }).then((saved) => {
+              if (saved) setMerging(false);
+            });
+          }}
+        />
       ) : null}
       {open ? (
         <Modal

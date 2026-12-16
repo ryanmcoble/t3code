@@ -254,10 +254,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
               ) : null}
 
-              {density === "full" && !props.draftId ? (
+              {density !== "essential" && props.isServerThread && !props.draftId ? (
                 <ThreadHistoryPanel
                   threadRef={activeThreadRef}
                   projectId={props.projectId}
+                  canOperate={props.canOperateThread === true}
                   onFork={props.onForkWithHistory}
                 />
               ) : null}

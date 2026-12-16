@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
 import { type ReactNode, use, useState } from "react";
+import { useQuietThreadProjection } from "../../state/entities";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
@@ -26,6 +29,7 @@ function CouncilRow({
   const row = useAtomValue(environmentThreadDetails.councilRowsAtom(threadRef))?.get(messageId);
   const start = useAtomCommand(threadEnvironment.startTurn, "Compare Council replies");
   const [sending, setSending] = useState(false);
+  const collaboration = useQuietThreadProjection(threadRef)?.projection.thread.collaboration;
   if (!row) return children;
   const peer = row.peer;
   const compare = peer?.compare;
@@ -49,6 +53,18 @@ function CouncilRow({
               isStreaming={peer.status === "running"}
             />
           </div>
+          {peer.status === "waiting" && collaboration?.mode === "council" ? (
+            <Link
+              to="/$environmentId/$threadId"
+              params={buildThreadRouteParams({
+                ...threadRef,
+                threadId: collaboration.peerThreadId,
+              })}
+              className="text-xs text-muted-foreground underline hover:text-foreground"
+            >
+              Open peer thread to respond
+            </Link>
+          ) : null}
           {compare && ctx.canOperateThread ? (
             <div className="pt-1">
               <Button

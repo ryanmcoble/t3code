@@ -3056,6 +3056,16 @@ export const OrchestrationV2Command = Schema.Union([
     expectedEmpty: Schema.optional(Schema.Boolean),
     continueChecklist: Schema.optionalKey(Schema.Boolean),
     collaboration: Schema.optionalKey(Schema.NullOr(ThreadCollaborationSelection)),
+    /**
+     * Merge saved history from other threads in the project into this one. Each added source
+     * is pinned at its latest saved run (re-adding refreshes it); the next turn receives it.
+     */
+    historySources: Schema.optionalKey(
+      Schema.Struct({
+        add: Schema.optionalKey(Schema.Array(ThreadId)),
+        remove: Schema.optionalKey(Schema.Array(ThreadId)),
+      }),
+    ),
     checklist: Schema.optionalKey(
       Schema.Struct({ expectedRevision: NonNegativeInt, items: ThreadChecklistItems }),
     ),
@@ -3670,6 +3680,8 @@ export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaun
 export const OrchestrationV2DispatchCommandResult = Schema.Struct({
   sequence: NonNegativeInt,
   savedCollaboration: Schema.optionalKey(Schema.NullOr(ThreadCollaborationSelection)),
+  /** Thread ids whose history this thread imports after a `historySources` update. */
+  savedHistorySources: Schema.optionalKey(Schema.Array(ThreadId)),
 });
 export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2DispatchCommandResult.Type;
 

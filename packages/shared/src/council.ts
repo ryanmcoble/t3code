@@ -34,3 +34,13 @@ export function comparableCouncilPair(
     return null;
   return { lead: left, peer: right };
 }
+
+const COUNCIL_PEER_PREFIX = "council-peer:";
+
+/** Council peers are server-owned helper threads; they cannot start their own collaboration. */
+export function isCouncilPeerThreadId(threadId: string): boolean {
+  return threadId.startsWith(COUNCIL_PEER_PREFIX);
+}
+
+/** How many saved threads one thread may pull history from, including a Council partner. */
+export const MAX_THREAD_HISTORY_SOURCES = 8;
