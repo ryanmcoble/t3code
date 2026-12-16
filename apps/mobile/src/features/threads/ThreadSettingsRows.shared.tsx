@@ -11,7 +11,8 @@ export type ModelRowProps = {
   readonly onPress: () => void;
   readonly isFavorite: boolean;
   readonly favoritesLoaded: boolean;
-  readonly onToggleFavorite: () => void;
+  /** Omit to hide the favorite star, as in pickers that don't edit favorites. */
+  readonly onToggleFavorite?: () => void;
   readonly onToggleHidden?: () => void;
   readonly hiddenUpdatePending?: boolean;
   readonly isFirst: boolean;
@@ -114,23 +115,25 @@ export function ModelRowContent(
           />
         </Pressable>
       ) : null}
-      <Pressable
-        accessibilityLabel={`${props.isFavorite ? "Remove from" : "Add to"} favorites: ${
-          props.option.providerLabel
-        }, ${props.option.label}`}
-        accessibilityRole="button"
-        accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}
-        className="min-h-11 min-w-11 items-center justify-center"
-        disabled={!props.favoritesLoaded}
-        onPress={props.onToggleFavorite}
-      >
-        <SymbolView
-          name={props.isFavorite ? "star.fill" : "star"}
-          size={18}
-          tintColorClassName={props.isFavorite ? "accent-icon" : "accent-icon-subtle"}
-          type="monochrome"
-        />
-      </Pressable>
+      {props.onToggleFavorite ? (
+        <Pressable
+          accessibilityLabel={`${props.isFavorite ? "Remove from" : "Add to"} favorites: ${
+            props.option.providerLabel
+          }, ${props.option.label}`}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}
+          className="min-h-11 min-w-11 items-center justify-center"
+          disabled={!props.favoritesLoaded}
+          onPress={props.onToggleFavorite}
+        >
+          <SymbolView
+            name={props.isFavorite ? "star.fill" : "star"}
+            size={18}
+            tintColorClassName={props.isFavorite ? "accent-icon" : "accent-icon-subtle"}
+            type="monochrome"
+          />
+        </Pressable>
+      ) : null}
     </View>
   );
 }

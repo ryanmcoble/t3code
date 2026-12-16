@@ -34,7 +34,7 @@ export function ThreadHistoryPanel({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const thread = useQuietThreadProjection(threadRef)?.projection.thread;
-  const update = useAtomCommand(threadEnvironment.updateMetadata, "Merge thread history");
+  const update = useAtomCommand(threadEnvironment.updateMetadata, "Merge threads");
   if (!thread) return null;
   const councilPeer =
     thread.collaboration?.mode === "council" ? thread.collaboration.peerThreadId : null;
@@ -46,6 +46,7 @@ export function ThreadHistoryPanel({
   const save = async (historySources: {
     readonly add?: ReadonlyArray<ThreadId>;
     readonly remove?: ReadonlyArray<ThreadId>;
+    readonly merge?: boolean;
   }) => {
     if (saving) return false;
     setError(null);
@@ -56,7 +57,7 @@ export function ThreadHistoryPanel({
     }).finally(() => setSaving(false));
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const cause = squashAtomCommandFailure(result);
-      setError(cause instanceof Error ? cause.message : "Unable to update merged history.");
+      setError(cause instanceof Error ? cause.message : "Unable to update merged threads.");
     }
     return result._tag === "Success";
   };
@@ -65,8 +66,8 @@ export function ThreadHistoryPanel({
     <ThreadDetailsSection headingId="thread-details-history" title="History" showHeading={false}>
       {sources.length ? (
         <div className="px-3 py-1 text-xs">
-          <p className="pb-1 text-muted-foreground">Merged history</p>
-          <ul aria-label="Merged history" className="space-y-1">
+          <p className="pb-1 text-muted-foreground">Merged threads</p>
+          <ul aria-label="Merged threads" className="space-y-1">
             {sources.map((source) => (
               <ImportedHistoryLink
                 key={source.threadId}
@@ -90,14 +91,14 @@ export function ThreadHistoryPanel({
             onOpenChange={(open) => setDialog(open ? "merge" : null)}
           >
             <DialogTrigger render={<Button size="xs" variant="ghost" disabled={saving} />}>
-              Merge history…
+              Merge threads into this…
             </DialogTrigger>
             <DialogPopup>
-              <DialogTitle>Merge history into this thread</DialogTitle>
+              <DialogTitle>Merge threads into this one</DialogTitle>
               <DialogDescription>
-                Choose threads from this project. On your next message, the agent receives their
-                saved conversations and can search them for more detail. Choosing a thread that is
-                already merged adds its newer messages.
+                The threads you choose move into this one and leave the sidebar. On your next
+                message, the agent gets their saved conversations and can search them. Restore a
+                merged thread here anytime.
               </DialogDescription>
               {dialog === "merge" ? (
                 <HistoryChoices
@@ -106,10 +107,10 @@ export function ThreadHistoryPanel({
                   exclude={councilPeer}
                   merged={sources.map((source) => source.threadId)}
                   limit={MAX_THREAD_HISTORY_SOURCES}
-                  action={saving ? "Merging…" : "Merge history"}
+                  action={saving ? "Merging…" : "Merge threads"}
                   disabled={saving}
                   onSubmit={async (ids) => {
-                    if (await save({ add: ids })) setDialog(null);
+                    if (await save({ add: ids, merge: true })) setDialog(null);
                   }}
                 />
               ) : null}
@@ -179,8 +180,8 @@ function ImportedHistoryLink({
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={`Stop merging ${title}`}
-          title="Stop merging this thread. History already sent stays in the conversation."
+          aria-label={`Restore ${title}`}
+          title="Restore this thread to the sidebar. History already sent stays here."
           disabled={disabled}
           onClick={onRemove}
         >

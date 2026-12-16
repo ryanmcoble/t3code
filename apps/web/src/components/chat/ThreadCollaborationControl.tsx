@@ -1,20 +1,12 @@
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { Link } from "@tanstack/react-router";
 import type { ScopedThreadRef, ThreadCollaborationSelection } from "@t3tools/contracts";
 import { isCouncilPeerThreadId } from "@t3tools/shared/council";
 import { ChevronRightIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { useQuietThreadProjection } from "../../state/entities";
-import { threadEnvironment } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { Button } from "../ui/button";
-import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
-import { CollaborationModelChoices } from "./CollaborationModelChoices";
+import { CollaborationModelPicker, useSaveCollaboration } from "./CollaborationModelPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 type Mode = ThreadCollaborationSelection["mode"];
@@ -23,28 +15,9 @@ const labels = { council: "Council", orchestration: "Orchestration", off: "Off" 
 export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const thread = useQuietThreadProjection(threadRef)?.projection.thread;
   const collaboration = thread?.collaboration;
+  // A mode chosen in the menu waits here until its model is picked.
   const [picking, setPicking] = useState<Mode | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const update = useAtomCommand(threadEnvironment.updateMetadata, "Update collaboration mode");
-  const save = async (selection: ThreadCollaborationSelection | null) => {
-    if (saving) return;
-    setError(null);
-    setSaving(true);
-    const result = await update({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, collaboration: selection },
-    }).finally(() => setSaving(false));
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const cause = squashAtomCommandFailure(result);
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Unable to confirm the collaboration setting. Check the connection and try again.",
-      );
-    }
-    if (result._tag === "Success") setPicking(null);
-  };
+  const { save, saving, error, setError } = useSaveCollaboration(threadRef);
   if (!thread) return null;
   if (isCouncilPeerThreadId(threadRef.threadId)) {
     return (
@@ -60,7 +33,7 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
       </ThreadDetailsSection>
     );
   }
-  const mode = collaboration?.mode ?? "off";
+  const mode = picking ?? collaboration?.mode ?? "off";
   return (
     <ThreadDetailsSection
       headingId="thread-details-collaboration"
@@ -70,7 +43,11 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
       <details className="group/collab px-2">
         <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted">
           <UsersIcon className="size-3.5 shrink-0" aria-hidden />
-          Collaboration <span className="text-muted-foreground">· {labels[mode]}</span>
+          Collaboration{" "}
+          <span className="truncate text-muted-foreground">
+            · {labels[collaboration?.mode ?? "off"]}
+            {collaboration ? ` · ${collaboration.model.model}` : ""}
+          </span>
           <ChevronRightIcon
             className="ml-auto size-3.5 shrink-0 group-open/collab:rotate-90"
             aria-hidden
@@ -78,7 +55,7 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
         </summary>
         <div
           data-thread-collaboration-settings
-          className="grid grid-cols-[3rem_minmax(0,1fr)] items-center gap-2 px-2 py-1.5 text-xs"
+          className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2 px-2 py-1.5 text-xs"
         >
           <span>Mode</span>
           <Select<Mode | "off">
@@ -86,8 +63,14 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
             disabled={saving}
             onValueChange={(value) => {
               setError(null);
-              if (value === "off") void save(null);
-              else if (value) setPicking(value);
+              if (value === "off") {
+                setPicking(null);
+                if (collaboration) void save(null);
+              } else if (value && value !== collaboration?.mode) {
+                setPicking(value);
+              } else {
+                setPicking(null);
+              }
             }}
           >
             <SelectTrigger size="compact" aria-label="Collaboration mode">
@@ -99,28 +82,59 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
               <SelectItem value="orchestration">Orchestration</SelectItem>
             </SelectPopup>
           </Select>
-          {collaboration ? (
+          {mode !== "off" ? (
             <>
               <span>{mode === "council" ? "Peer" : "Worker"}</span>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={saving}
-                onClick={() => {
-                  setError(null);
-                  setPicking(collaboration.mode);
-                }}
-              >
-                <span className="truncate">{collaboration.model.model}</span>
-              </Button>
+              <div className="min-w-0">
+                <CollaborationModelPicker
+                  key={picking ?? "saved"}
+                  threadRef={threadRef}
+                  projectId={thread.projectId}
+                  mode={mode}
+                  value={picking ? null : (collaboration?.model ?? null)}
+                  fallback={thread.modelSelection}
+                  disabled={saving}
+                  compact
+                  {...(picking
+                    ? {
+                        // Open straight away so choosing a mode flows into choosing its model.
+                        open: true,
+                        onOpenChange: (open: boolean) => {
+                          if (!open && !saving) setPicking(null);
+                        },
+                      }
+                    : {})}
+                  onSelect={(model) => {
+                    void save({ mode, model }).then((saved) => {
+                      if (saved) setPicking(null);
+                    });
+                  }}
+                />
+              </div>
             </>
           ) : null}
-          {!picking && error ? (
+          {saving ? (
+            <p role="status" className="col-span-2 text-muted-foreground">
+              Saving…
+            </p>
+          ) : null}
+          {error ? (
             <p className="col-span-2 text-destructive" role="alert">
               {error}
             </p>
           ) : null}
-          {collaboration?.mode === "council" ? (
+          {mode === "council" && !picking ? (
+            <p className="col-span-2 text-muted-foreground">
+              Both models get each message unless you choose Lead or Peer in the composer. Changing
+              the peer starts a fresh peer with this thread's history.
+            </p>
+          ) : null}
+          {mode === "orchestration" && !picking ? (
+            <p className="col-span-2 text-muted-foreground">
+              Your current model stays in charge and delegates tasks to this worker.
+            </p>
+          ) : null}
+          {collaboration?.mode === "council" && !picking ? (
             <Link
               to="/$environmentId/$threadId"
               params={buildThreadRouteParams({
@@ -134,42 +148,6 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
           ) : null}
         </div>
       </details>
-      <Dialog
-        open={picking !== null}
-        onOpenChange={(value) => {
-          if (!value && !saving) {
-            setError(null);
-            setPicking(null);
-          }
-        }}
-      >
-        <DialogPopup>
-          <DialogTitle>
-            {picking === "council" ? "Choose a Council peer" : "Choose a worker"}
-          </DialogTitle>
-          <DialogDescription>
-            {picking === "council"
-              ? "Both models receive each prompt unless you select Lead or Peer. Attachments go to Lead only."
-              : "Your current model stays in charge and delegates tasks to this worker."}
-          </DialogDescription>
-          {saving ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              Saving mode…
-            </p>
-          ) : null}
-          {error ? (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          ) : null}
-          {picking && !saving ? (
-            <CollaborationModelChoices
-              environmentId={threadRef.environmentId}
-              onSelect={(model) => void save({ mode: picking, model })}
-            />
-          ) : null}
-        </DialogPopup>
-      </Dialog>
     </ThreadDetailsSection>
   );
 }

@@ -9,7 +9,7 @@ import { isCouncilPeerThreadId } from "@t3tools/shared/council";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   ScopedThreadRef,
-  ServerProvider,
+  ServerConfig,
   ThreadCollaborationSelection,
   ThreadId,
 } from "@t3tools/contracts";
@@ -18,20 +18,22 @@ import { Modal, Pressable, ScrollView, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListActionRow } from "../../components/ui/ListActionRow";
+import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
+import { ChoiceRow, ModelRow } from "./ThreadSettingsRows";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
 export function ThreadCollaborationControl({
   threadRef,
-  providers,
+  serverConfig,
   canOperate,
   activityKey,
 }: {
   readonly canOperate: boolean;
   readonly activityKey: string;
   readonly threadRef: ScopedThreadRef;
-  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly serverConfig: ServerConfig | null;
 }) {
   const [merging, setMerging] = useState(false);
   const [mergeSaving, setMergeSaving] = useState(false);
@@ -68,6 +70,7 @@ export function ThreadCollaborationControl({
   const updateHistory = async (historySources: {
     readonly add?: ReadonlyArray<ThreadId>;
     readonly remove?: ReadonlyArray<ThreadId>;
+    readonly merge?: boolean;
   }) => {
     if (mergeSaving) return false;
     setMergeError(null);
@@ -78,7 +81,7 @@ export function ThreadCollaborationControl({
     }).finally(() => setMergeSaving(false));
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const cause = squashAtomCommandFailure(result);
-      setMergeError(cause instanceof Error ? cause.message : "Unable to update merged history.");
+      setMergeError(cause instanceof Error ? cause.message : "Unable to update merged threads.");
     }
     return result._tag === "Success";
   };
@@ -118,7 +121,7 @@ export function ThreadCollaborationControl({
           ) : null}
           {canOperate && !isPeer ? (
             <ListActionRow
-              label={`Merge history…${mergedSources.length ? ` · ${mergedSources.length} merged` : ""}`}
+              label={`Merge threads into this…${mergedSources.length ? ` · ${mergedSources.length} merged` : ""}`}
               onPress={() => {
                 setMergeError(null);
                 setMerging(true);
@@ -127,7 +130,7 @@ export function ThreadCollaborationControl({
           ) : null}
           {canOperate && mergedSources.length && !isPeer ? (
             <ListActionRow
-              label="Stop merging all"
+              label="Restore merged threads"
               disabled={mergeSaving}
               onPress={() => void updateHistory({ remove: mergedSources })}
             />
@@ -170,7 +173,7 @@ export function ThreadCollaborationControl({
             if (!mergeSaving) setMerging(false);
           }}
           onFork={(ids) => {
-            void updateHistory({ add: ids }).then((saved) => {
+            void updateHistory({ add: ids, merge: true }).then((saved) => {
               if (saved) setMerging(false);
             });
           }}
@@ -188,33 +191,34 @@ export function ThreadCollaborationControl({
             <SafeAreaView style={{ flex: 1 }}>
               <View className="flex-1 bg-screen">
                 <Text className="px-4 py-3 text-lg font-semibold">Thread collaboration</Text>
-                <ListActionRow
-                  label={mode === "council" ? "Council peer · selected" : "Council peer"}
-                  disabled={saving}
-                  onPress={() => {
-                    setError(null);
-                    setMode("council");
-                  }}
-                />
-                <ListActionRow
-                  label={
-                    mode === "orchestration"
-                      ? "Orchestration worker · selected"
-                      : "Orchestration worker"
-                  }
-                  disabled={saving}
-                  onPress={() => {
-                    setError(null);
-                    setMode("orchestration");
-                  }}
-                />
-                <Text className="px-4 py-2 text-xs text-foreground-muted">
-                  {mode === "council"
-                    ? "Tap a model to turn on Council. Use Lead for attachments and context."
-                    : "Tap a worker model to turn on Orchestration."}
+                <Text className="px-4 pb-1 text-xs uppercase text-foreground-muted">Mode</Text>
+                <View className="pb-2">
+                  <ChoiceRow
+                    label="Council"
+                    description="Two models answer each message and can cross-check each other."
+                    selected={mode === "council"}
+                    onPress={() => {
+                      setError(null);
+                      setMode("council");
+                    }}
+                    isLast={false}
+                  />
+                  <ChoiceRow
+                    label="Orchestration"
+                    description="Your model stays in charge and delegates tasks to a worker."
+                    selected={mode === "orchestration"}
+                    onPress={() => {
+                      setError(null);
+                      setMode("orchestration");
+                    }}
+                    isLast
+                  />
+                </View>
+                <Text className="px-4 pb-1 text-xs uppercase text-foreground-muted">
+                  {mode === "council" ? "Peer model" : "Worker model"}
                 </Text>
                 {saving ? (
-                  <Text className="px-4 py-2 text-xs text-foreground-muted">Saving mode…</Text>
+                  <Text className="px-4 py-2 text-xs text-foreground-muted">Saving…</Text>
                 ) : null}
                 {error ? (
                   <Text
@@ -225,35 +229,38 @@ export function ThreadCollaborationControl({
                   </Text>
                 ) : null}
                 <ScrollView className="flex-1">
-                  {providers
-                    .filter(
-                      (provider) =>
-                        provider.enabled &&
-                        provider.installed &&
-                        provider.availability !== "unavailable",
-                    )
-                    .map((provider) => (
-                      <View key={provider.instanceId}>
-                        <Text className="px-4 pt-3 text-xs text-foreground-muted">
-                          {provider.displayName ?? provider.driver}
-                        </Text>
-                        {provider.models
-                          .filter((model) => !model.isLegacy)
-                          .map((model) => (
-                            <ListActionRow
-                              key={model.slug}
-                              label={model.name}
-                              disabled={saving}
-                              onPress={() =>
-                                void save({
-                                  mode,
-                                  model: { instanceId: provider.instanceId, model: model.slug },
-                                })
-                              }
-                            />
-                          ))}
-                      </View>
-                    ))}
+                  {groupByProvider(
+                    buildModelOptions(
+                      serverConfig,
+                      thread.modelSelection,
+                      undefined,
+                      thread.projectId,
+                    ),
+                  ).map((group) => (
+                    <View key={group.providerKey} className="pb-3">
+                      <Text className="px-8 pb-1 text-xs text-foreground-muted">
+                        {group.providerLabel}
+                      </Text>
+                      {group.models.map((option, index) => (
+                        <ModelRow
+                          key={option.key}
+                          option={option}
+                          selected={
+                            collaboration?.mode === mode &&
+                            collaboration.model.instanceId === option.selection.instanceId &&
+                            collaboration.model.model === option.selection.model
+                          }
+                          isFavorite={false}
+                          favoritesLoaded={false}
+                          isFirst={index === 0}
+                          isLast={index === group.models.length - 1}
+                          onPress={() => {
+                            if (!saving) void save({ mode, model: option.selection });
+                          }}
+                        />
+                      ))}
+                    </View>
+                  ))}
                 </ScrollView>
                 {collaboration ? (
                   <ListActionRow

@@ -47,11 +47,11 @@ export function ThreadHistoryPicker({
         <SafeAreaView style={{ flex: 1 }}>
           <View className="flex-1 bg-screen">
             <Text className="px-4 pb-2 pt-3 text-lg font-semibold">
-              {merge ? "Merge history" : "Fork with history"}
+              {merge ? "Merge threads" : "Fork with history"}
             </Text>
             <Text className="px-4 pb-3 text-sm text-foreground-muted">
               {merge
-                ? "On your next message, the agent receives these threads' saved conversations and can search them. Choosing a merged thread adds its newer messages."
+                ? "These threads move into this one and leave the thread list. On your next message, the agent gets their saved conversations and can search them."
                 : "Choose up to four additional threads from this project."}
             </Text>
             {merge?.error ? (
@@ -89,7 +89,7 @@ export function ThreadHistoryPicker({
               )}
             </ScrollView>
             <ListActionRow
-              label={merge ? (merge.saving ? "Merging…" : "Merge history") : "Create fork"}
+              label={merge ? (merge.saving ? "Merging…" : "Merge threads") : "Create fork"}
               disabled={!selected.length || merge?.saving === true}
               onPress={() => onFork(selected)}
             />

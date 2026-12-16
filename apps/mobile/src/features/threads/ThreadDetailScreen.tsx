@@ -1365,7 +1365,7 @@ function ThreadDetailBody(props: ThreadDetailScreenProps) {
             <ThreadCollaborationControl
               threadRef={props.selectedThreadDetailRef}
               canOperate={props.canOperateThread}
-              providers={props.serverConfig?.providers ?? []}
+              serverConfig={props.serverConfig ?? null}
               activityKey={`${props.activityRun?.runId ?? "none"}:${props.activeWorkStartedAt ? "active" : "idle"}`}
             />
           ) : null}

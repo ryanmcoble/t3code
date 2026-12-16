@@ -477,6 +477,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** Set when this thread was merged into another; it stays archived until unmerged. */
+  mergedInto: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ threadId: ThreadId, mergedAt: Schema.DateTimeUtc })),
+  ),
   collaboration: Schema.optionalKey(
     Schema.NullOr(
       Schema.Union([
@@ -2305,6 +2309,9 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     ),
   ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  mergedInto: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ threadId: ThreadId, mergedAt: Schema.DateTimeUtcFromString })),
+  ),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
 
@@ -3064,6 +3071,11 @@ export const OrchestrationV2Command = Schema.Union([
       Schema.Struct({
         add: Schema.optionalKey(Schema.Array(ThreadId)),
         remove: Schema.optionalKey(Schema.Array(ThreadId)),
+        /**
+         * Merge the added threads into this one: they are archived and marked as merged, so
+         * the sidebar shows one thread. Removing a merged source restores it.
+         */
+        merge: Schema.optionalKey(Schema.Boolean),
       }),
     ),
     checklist: Schema.optionalKey(

@@ -3519,6 +3519,9 @@ export default function ChatView(props: ChatViewProps) {
                           ) : null}
                           {!composerMounted ? null : (
                             <ChatComposer
+                              showCollaborationPicker={
+                                collaboration != null && canOperateThread && routeKind === "server"
+                              }
                               {...(councilKey
                                 ? {
                                     councilRecipient: address.recipient,

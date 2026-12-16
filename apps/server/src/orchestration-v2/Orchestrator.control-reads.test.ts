@@ -1555,6 +1555,138 @@ it.effect("merges other threads' history into an established thread once", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("merges threads into one, hiding the sources until they are restored", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectId = ProjectId.make("project:thread-merge");
+    const create = (name: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:join:${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create-join:${name}`),
+          threadId,
+          projectId,
+          title: `Feature ${name}`,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send-join:${name}`),
+          messageId: MessageId.make(`message-join:${name}`),
+          threadId,
+          text: `Decision in ${name}`,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        return threadId;
+      });
+    const complete = (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:join-complete:${run.id}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+      });
+    const auth = yield* create("auth");
+    const billing = yield* create("billing");
+    const main = yield* create("main");
+    yield* complete(auth);
+    yield* complete(main);
+
+    // Billing is still running.
+    const busy = yield* orchestrator
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("merge-busy"),
+        threadId: main,
+        historySources: { add: [auth, billing], merge: true },
+      })
+      .pipe(Effect.flip);
+    assert.equal(busy._tag, "OrchestratorDispatchError");
+    assert.isNull((yield* projections.getThread(auth)).archivedAt);
+
+    yield* complete(billing);
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("merge-two"),
+      threadId: main,
+      historySources: { add: [auth, billing], merge: true },
+    });
+    for (const source of [auth, billing]) {
+      const merged = yield* projections.getThread(source);
+      assert.isNotNull(merged.archivedAt);
+      assert.equal(merged.mergedInto?.threadId, main);
+    }
+    const target = yield* projections.getThread(main);
+    assert.isNull(target.archivedAt);
+    assert.deepEqual(
+      target.importedHistorySources?.map((source) => source.threadId),
+      [auth, billing],
+    );
+
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-join:combined"),
+      messageId: MessageId.make("message-join:combined"),
+      threadId: main,
+      text: "Continue with everything",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const history = (yield* projections.getThreadProjection(main)).contextHandoffs.flatMap(
+      (handoff) => handoff.history?.messages.map((message) => message.text) ?? [],
+    );
+    assert.includeMembers(history, ["Decision in auth", "Decision in billing"]);
+
+    // A merged thread can't take more merges, and restoring brings it back.
+    const nested = yield* orchestrator
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("merge-into-merged"),
+        threadId: auth,
+        historySources: { add: [main], merge: true },
+      })
+      .pipe(Effect.flip);
+    assert.equal(nested._tag, "OrchestratorDispatchError");
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("unmerge-auth"),
+      threadId: main,
+      historySources: { remove: [auth] },
+    });
+    const restored = yield* projections.getThread(auth);
+    assert.isNull(restored.archivedAt);
+    assert.isNull(restored.mergedInto ?? null);
+    assert.deepEqual(
+      (yield* projections.getThread(main)).importedHistorySources?.map((s) => s.threadId),
+      [billing],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("enforces the orchestration worker and keeps its pull-request links independent", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -1,4 +1,5 @@
 import { councilRecipients, type CouncilRecipient } from "@t3tools/shared/council";
+import { ComposerCollaborationPicker } from "./CollaborationModelPicker";
 import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -350,6 +351,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Shows the Council peer or Orchestration worker picker while collaboration is on. */
+  showCollaborationPicker?: boolean;
   councilRecipient?: CouncilRecipient;
   onRecipientChange?: (recipient: CouncilRecipient) => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -3535,6 +3538,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {composerControls}
                   </div>
                   {showMobilePendingAnswerActions ? null : composerVoiceControl}
+                  {props.showCollaborationPicker &&
+                  typeof composerDraftTarget === "object" &&
+                  !pendingPrimaryAction &&
+                  !showPlanFollowUpPrompt ? (
+                    <ComposerCollaborationPicker threadRef={composerDraftTarget} />
+                  ) : null}
                   {props.councilRecipient && !pendingPrimaryAction && !showPlanFollowUpPrompt ? (
                     <div className="shrink-0">
                       <Select<CouncilRecipient>

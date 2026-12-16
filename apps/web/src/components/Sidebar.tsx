@@ -9,6 +9,8 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
+import { requestMergeTarget } from "./MergeThreadsDialog";
+import { isCouncilPeerThreadId } from "@t3tools/shared/council";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -2231,6 +2233,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const unpinMenuItem = buildBulkUnpinContextMenuItem({
         pinnedCount: pinnedSelectedThreads.length,
       });
+      // Merging needs saved work in two or more threads of one project on one server.
+      const first = selectedThreads[0]!;
+      const canMergeSelection =
+        selectedThreads.length >= 2 &&
+        selectedThreads.every(
+          (thread) =>
+            thread.environmentId === first.environmentId &&
+            thread.projectId === first.projectId &&
+            serverConfigs.has(thread.environmentId) &&
+            thread.latestRun !== null &&
+            thread.lineage.relationshipToParent !== "subagent" &&
+            !isCouncilPeerThreadId(thread.id),
+        );
       // Presets sync across environments, so the first selected thread's stand for all.
       // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
       const menuOpenedAt = new Date();
@@ -2279,6 +2294,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     disabled:
                       titleRegenerationMenuItem.disabled ||
                       !canOperateThreads(regeneratableTitleThreads),
+                  },
+                ]
+              : []),
+            ...(count >= 2
+              ? [
+                  {
+                    id: "merge",
+                    label: `Merge into one thread (${count})`,
+                    disabled: !canMergeSelection || !canOperateThreads(selectedThreads),
                   },
                 ]
               : []),
@@ -2389,6 +2413,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
         clearSelection();
+        return;
+      }
+      if (clicked.value === "merge") {
+        const ordered = selectedThreads.toSorted((left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt),
+        );
+        const keep = await requestMergeTarget(
+          ordered.map((thread) => ({ id: thread.id, title: thread.title })),
+        );
+        if (keep === null) return;
+        const sources = ordered.filter((thread) => thread.id !== keep).map((thread) => thread.id);
+        const result = await updateThreadMetadata({
+          environmentId: first.environmentId,
+          input: { threadId: keep, historySources: { add: sources, merge: true } },
+        });
+        if (result._tag === "Failure") {
+          if (isAtomCommandInterrupted(result)) return;
+          const cause = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Couldn't merge threads",
+            description: cause instanceof Error ? cause.message : "Try again in a moment.",
+          });
+          return;
+        }
+        clearSelection();
+        toastManager.add({
+          type: "success",
+          title: `Merged ${sources.length + 1} threads`,
+          description: "Restore them anytime from Thread Details → History.",
+        });
+        void navigateToThread(scopeThreadRef(first.environmentId, keep));
         return;
       }
       if (clicked.value === "mark-unread") {

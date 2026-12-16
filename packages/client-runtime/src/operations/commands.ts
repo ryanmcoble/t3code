@@ -137,6 +137,8 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly historySources?: {
     readonly add?: ReadonlyArray<ThreadId>;
     readonly remove?: ReadonlyArray<ThreadId>;
+    /** Archive the added threads into this one so the sidebar shows a single thread. */
+    readonly merge?: boolean;
   };
 }
 
@@ -672,7 +674,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
           commandId,
           commandType: "thread.metadata.update",
           message:
-            "This thread’s server didn’t save the merged history. Check that it has finished updating, then try again.",
+            "This thread’s server didn’t save the merge. Check that it has finished updating, then try again.",
         });
       }
     }

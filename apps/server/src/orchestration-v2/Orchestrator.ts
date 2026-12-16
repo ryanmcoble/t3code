@@ -3397,8 +3397,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let collaboration = thread.collaboration;
     let importedHistorySources = thread.importedHistorySources;
     if (command.type === "thread.metadata.update" && command.historySources !== undefined) {
+      const merging = command.historySources.merge === true;
       const removed = new Set(command.historySources.remove ?? []);
       let next = (importedHistorySources ?? []).filter((source) => !removed.has(source.threadId));
+      const refuse = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      if (merging && (thread.mergedInto != null || thread.archivedAt !== null)) {
+        return yield* refuse("Restore this thread before merging other threads into it.");
+      }
       for (const threadId of new Set(command.historySources.add ?? [])) {
         const source = yield* projectionStore
           .getThreadRecords(threadId, ["runs"])
@@ -3410,11 +3420,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           source.thread.projectId !== thread.projectId ||
           !run
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: `"${source.thread.title}" can't be merged. Choose a different thread with saved work in this project.`,
-          });
+          return yield* refuse(
+            `"${source.thread.title}" can't be merged. Choose a different thread with saved work in this project.`,
+          );
+        }
+        if (merging) {
+          if (
+            isCouncilPeerThreadId(threadId) ||
+            (thread.collaboration?.mode === "council" &&
+              thread.collaboration.peerThreadId === threadId)
+          ) {
+            return yield* refuse("Council peers can't be merged. Turn Council off first.");
+          }
+          if (source.thread.mergedInto != null && source.thread.mergedInto.threadId !== thread.id) {
+            return yield* refuse(`"${source.thread.title}" is already merged into another thread.`);
+          }
+          if (
+            source.runs.some(
+              (candidate) => isBlockingRun(candidate) || candidate.status === "queued",
+            )
+          ) {
+            return yield* refuse(
+              `Finish or stop the work in "${source.thread.title}" before merging it.`,
+            );
+          }
+          // History the source had merged in comes along, so nothing drops out of context.
+          for (const inherited of source.thread.importedHistorySources ?? []) {
+            if (inherited.threadId === thread.id || isCouncilPeerThreadId(inherited.threadId)) {
+              continue;
+            }
+            if (!next.some((entry) => entry.threadId === inherited.threadId)) {
+              next = upsertHistorySource(next, inherited);
+            }
+          }
         }
         next = upsertHistorySource(next, { threadId, runId: run.id });
       }
@@ -5358,6 +5396,68 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       } satisfies PendingOrchestrationEffectV2,
     ]);
+  });
+
+  /** Archives merged sources so the sidebar shows one thread, or restores removed ones. */
+  const applyThreadMerge = Effect.fn("Orchestrator.applyThreadMerge")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const change = command.historySources;
+    if (change === undefined) return;
+    const now = yield* DateTime.now;
+    const mark = (
+      thread: OrchestrationV2AppThread,
+      mergedInto: NonNullable<OrchestrationV2AppThread["mergedInto"]> | null,
+    ) =>
+      emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: { ...thread, mergedInto, updatedAt: now },
+      });
+    if (change.merge === true) {
+      for (const sourceId of new Set(change.add ?? [])) {
+        const source = yield* getProjectionWithPendingEvents(sourceId, events);
+        if (source.thread.archivedAt === null) {
+          // The regular archive stops queued work, detaches sessions and cleans up terminals.
+          yield* dispatchThreadMutation(
+            {
+              type: "thread.archive",
+              commandId: CommandId.make(`${command.commandId}:merge:${sourceId}`),
+              threadId: sourceId,
+            },
+            events,
+            effects,
+          );
+        }
+        const archived = yield* getProjectionWithPendingEvents(sourceId, events);
+        yield* mark(archived.thread, { threadId: command.threadId, mergedAt: now });
+      }
+    }
+    for (const sourceId of new Set(change.remove ?? [])) {
+      const source = yield* Effect.option(getProjectionWithPendingEvents(sourceId, events));
+      if (Option.isNone(source) || source.value.thread.mergedInto?.threadId !== command.threadId) {
+        continue;
+      }
+      if (source.value.thread.archivedAt !== null && source.value.thread.deletedAt === null) {
+        yield* dispatchThreadMutation(
+          {
+            type: "thread.unarchive",
+            commandId: CommandId.make(`${command.commandId}:unmerge:${sourceId}`),
+            threadId: sourceId,
+          },
+          events,
+          effects,
+        );
+      }
+      // Clear the marker last: the unarchive rewrites the thread from its stored state.
+      yield* mark((yield* getProjectionWithPendingEvents(sourceId, events)).thread, null);
+    }
   });
 
   const prepareImportedHistory = Effect.fn("Orchestrator.prepareImportedHistory")(
@@ -13181,6 +13281,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.model-selection.set":
       case "provider.switch":
         yield* dispatchThreadMutation(command, events, effects);
+        if (command.type === "thread.metadata.update") {
+          yield* applyThreadMerge(command, events, effects);
+        }
         break;
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
@@ -13933,10 +14036,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
     const execute = dispatchWithReceiptEffect(command);
+    // Merging writes to the source threads too; hold their locks in a stable order.
+    const mergeLocked =
+      command.type === "thread.metadata.update" && command.historySources !== undefined
+        ? [
+            ...new Set([
+              ...(command.historySources.merge === true ? (command.historySources.add ?? []) : []),
+              ...(command.historySources.remove ?? []),
+            ]),
+          ]
+            .filter((id) => id !== command.threadId)
+            .toSorted()
+            .reduce<typeof execute>((inner, id) => threadDispatch.withLock(id, inner), execute)
+        : execute;
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       command.type !== "message.dispatch"
-        ? execute
+        ? mergeLocked
         : Effect.gen(function* () {
             const projection = yield* projectionStore
               .getThread(command.threadId)
