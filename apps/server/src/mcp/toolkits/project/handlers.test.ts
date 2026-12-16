@@ -2,6 +2,8 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  EXTERNAL_THREAD_FOLDER_ID,
+  EXTERNAL_THREAD_FOLDER_NAME,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
@@ -530,4 +532,60 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
     });
     expect(launched[0]?.modelSelection).toEqual(fallbackModel);
   }),
+);
+
+it.effect(
+  "external launches default to the External folder and support folderName and opt-out",
+  () =>
+    Effect.gen(function* () {
+      const launched: ThreadLaunch.ThreadLaunchInput[] = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+      });
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer)),
+        );
+        const launch = (
+          extra: Partial<{
+            readonly folderId: null;
+            readonly folderName: string;
+          }>,
+        ) =>
+          toolkit
+            .handle("t3_thread_launch", {
+              projectId,
+              title: "EOS Research: test",
+              ...extra,
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+
+        // Default external launch creates and assigns the External folder.
+        yield* launch({});
+        expect(launched[0]?.folderId).toBe(EXTERNAL_THREAD_FOLDER_ID);
+
+        // Explicit null opts out of folder assignment.
+        yield* launch({ folderId: null });
+        expect(launched[1]?.folderId).toBeNull();
+
+        // Named folder on an external launch nests cleanly under External.
+        yield* launch({ folderName: "EOS" });
+        expect(launched[2]?.folderId).toBe("eos");
+
+        const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+        expect(settings.threadFolders).toEqual([
+          expect.objectContaining({
+            id: EXTERNAL_THREAD_FOLDER_ID,
+            name: EXTERNAL_THREAD_FOLDER_NAME,
+            parentId: null,
+          }),
+          expect.objectContaining({
+            id: "eos",
+            name: "EOS",
+            parentId: EXTERNAL_THREAD_FOLDER_ID,
+          }),
+        ]);
+      }).pipe(Effect.provide(dependencies));
+    }),
 );

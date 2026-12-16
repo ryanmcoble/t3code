@@ -10,6 +10,9 @@ import {
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
+  EXTERNAL_THREAD_FOLDER,
+  EXTERNAL_THREAD_FOLDER_ID,
+  EXTERNAL_THREAD_FOLDER_NAME,
   type ModelSelection,
   type Project,
   ProjectId,
@@ -26,6 +29,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -447,6 +451,60 @@ const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2St
   },
 );
 
+const backfillExternalThreadsFolder = Effect.fn(
+  "serverRuntimeStartup.backfillExternalThreadsFolder",
+)(function* (input: {
+  readonly stateDir: string;
+  readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
+  readonly serverSettings: ServerSettings.ServerSettingsService["Service"];
+}) {
+  const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+  if (Option.isNone(fileSystemOption)) return;
+  const fileSystem = fileSystemOption.value;
+  const crypto = yield* Crypto.Crypto;
+  const path = yield* Path.Path;
+  const markerPath = path.join(input.stateDir, "external-folder-backfilled");
+  if (yield* fileSystem.exists(markerPath).pipe(Effect.orElseSucceed(() => false))) return;
+
+  const snapshot = yield* input.orchestrator.getShellSnapshot({ location: "active" });
+  const unfolderedExternal = snapshot.threads.filter(
+    (thread) =>
+      thread.creationSource === "mcp" &&
+      thread.lineage.parentThreadId === null &&
+      thread.delegatedFrom === undefined &&
+      !thread.folderId,
+  );
+  if (unfolderedExternal.length > 0) {
+    const settings = yield* input.serverSettings.getSettings;
+    const existing = settings.threadFolders.find(
+      (folder) =>
+        folder.id === EXTERNAL_THREAD_FOLDER_ID ||
+        folder.name.toLowerCase() === EXTERNAL_THREAD_FOLDER_NAME.toLowerCase(),
+    );
+    const folderId = existing?.id ?? EXTERNAL_THREAD_FOLDER_ID;
+    if (existing === undefined) {
+      yield* input.serverSettings.updateSettings({
+        threadFolders: [...settings.threadFolders, EXTERNAL_THREAD_FOLDER],
+      });
+    }
+    for (const thread of unfolderedExternal) {
+      yield* input.orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(yield* crypto.randomUUIDv4()),
+          threadId: thread.id,
+          folderId,
+        })
+        .pipe(Effect.ignore);
+    }
+    yield* Effect.logInfo("Moved existing external threads into External folder", {
+      folderId,
+      count: unfolderedExternal.length,
+    });
+  }
+  yield* fileSystem.writeFileString(markerPath, "1\n").pipe(Effect.ignore);
+});
+
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const keybindings = yield* Keybindings.Keybindings;
@@ -605,6 +663,20 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    yield* runStartupPhase(
+      "external-threads-folder.backfill",
+      backfillExternalThreadsFolder({
+        stateDir: serverConfig.stateDir,
+        orchestrator,
+        serverSettings,
+      }).pipe(Effect.provideService(Crypto.Crypto, crypto)),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to backfill existing external threads into External folder", {
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    );
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     yield* runStartupPhase(

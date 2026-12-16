@@ -1174,6 +1174,12 @@ it.effect("persists Council peers, routes mentions, and cross-checks completed a
     const setup = (yield* projections.getThread(threadId)).collaboration;
     assert.isTrue(setup?.mode === "council");
     if (setup?.mode !== "council") return;
+    const peerThread = yield* projections.getThread(setup.peerThreadId);
+    assert.deepEqual(peerThread.lineage, {
+      parentThreadId: threadId,
+      relationshipToParent: "subagent",
+      rootThreadId: threadId,
+    });
     const send = (text: string, label: string) =>
       orchestrator.dispatch({
         type: "message.dispatch",

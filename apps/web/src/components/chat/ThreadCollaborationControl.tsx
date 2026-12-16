@@ -37,15 +37,31 @@ export function ThreadCollaborationControl({ threadRef }: { readonly threadRef: 
   const { save, saving, error, setError } = useSaveCollaboration(threadRef);
   if (!thread) return null;
   if (isCouncilPeerThreadId(threadRef.threadId)) {
+    const leadThreadId = thread.lineage.parentThreadId;
     return (
       <ThreadDetailsSection
         headingId="thread-details-collaboration"
         title="Collaboration"
         showHeading={false}
       >
-        <p className="flex items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground">
+        <p className="flex flex-wrap items-center gap-1.5 px-4 py-1.5 text-xs text-muted-foreground">
           <UsersIcon className="size-3.5 shrink-0" aria-hidden />
-          Council peer. Its lead thread manages it and sets its permissions.
+          <span>Council peer managed by its</span>
+          {leadThreadId ? (
+            <Link
+              to="/$environmentId/$threadId"
+              params={buildThreadRouteParams({
+                environmentId: threadRef.environmentId,
+                threadId: leadThreadId,
+              })}
+              className="font-medium text-foreground underline underline-offset-2 hover:text-foreground/80"
+            >
+              lead thread
+            </Link>
+          ) : (
+            <span>lead thread</span>
+          )}
+          <span>.</span>
         </p>
       </ThreadDetailsSection>
     );

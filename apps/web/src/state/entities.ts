@@ -1,4 +1,5 @@
 import type * as DateTime from "effect/DateTime";
+import { councilPeersOf } from "@t3tools/shared/council";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -382,6 +383,11 @@ export function selectThreadRelationshipShells(
       if (subagent.childThreadId !== null) named.add(subagent.childThreadId);
       for (const agent of subagent.workflow?.agents ?? []) {
         if (agent.childThreadId !== undefined) named.add(agent.childThreadId);
+      }
+    }
+    if (projection.thread.collaboration?.mode === "council") {
+      for (const peer of councilPeersOf(projection.thread.collaboration)) {
+        named.add(peer.peerThreadId);
       }
     }
     for (const transfer of projection.contextTransfers) {

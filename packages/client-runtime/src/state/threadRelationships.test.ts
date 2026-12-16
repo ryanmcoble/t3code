@@ -221,6 +221,57 @@ describe("thread relationships", () => {
     expect(graph.nodes.has(staleParent)).toBe(false);
   });
 
+  it("links legacy council peers via lead thread collaboration even without stored parent lineage", () => {
+    const lead = ThreadId.make("thread-lead");
+    const peer = ThreadId.make("council-peer:legacy-1");
+    const leadShell = {
+      id: lead,
+      title: "Lead thread",
+      status: "completed",
+      archivedAt: null,
+      forkedFrom: null,
+      lineage: { rootThreadId: lead, parentThreadId: null, relationshipToParent: null },
+    } as const;
+    const legacyPeerShell = {
+      id: peer,
+      title: "Council peer · Lead thread",
+      status: "running",
+      activityRunStatus: "running",
+      archivedAt: null,
+      forkedFrom: null,
+      lineage: { rootThreadId: peer, parentThreadId: null, relationshipToParent: null },
+    } as const;
+
+    const graph = deriveThreadRelationshipGraph({
+      threads: [leadShell, legacyPeerShell] as never,
+      projection: {
+        thread: {
+          ...leadShell,
+          collaboration: {
+            mode: "council",
+            model: { instanceId: "codex", model: "gpt-5.4" },
+            peerThreadId: peer,
+            peers: [{ model: { instanceId: "codex", model: "gpt-5.4" }, peerThreadId: peer }],
+          },
+        },
+        subagents: [],
+        contextTransfers: [],
+      } as never,
+    });
+
+    expect(immediateThreadRelationships(graph, lead)).toEqual([
+      expect.objectContaining({
+        threadId: peer,
+        edge: expect.objectContaining({
+          sourceThreadId: lead,
+          targetThreadId: peer,
+          kind: "subagent",
+          status: "running",
+        }),
+      }),
+    ]);
+  });
+
   it("resolves merge-back only for forks and prefers the recorded fork source", () => {
     const source = ThreadId.make("thread-source");
     const fallbackParent = ThreadId.make("thread-parent");

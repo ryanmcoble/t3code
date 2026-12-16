@@ -47,6 +47,7 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
   type OrchestrationV2AppThread,
+  type OrchestrationV2AppThreadLineage,
   ThreadChecklistItems,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ContextSourcePoint,
@@ -2643,6 +2644,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchThreadCreate = Effect.fn("orchestrationV2.dispatch.threadCreate")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    lineageOverride?: OrchestrationV2AppThreadLineage,
   ) {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -2687,7 +2689,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
-      lineage: {
+      lineage: lineageOverride ?? {
         parentThreadId: null,
         relationshipToParent: null,
         rootThreadId: command.threadId,
@@ -3515,7 +3517,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
           if (matchedIndex >= 0) {
             reusableByIndex.add(matchedIndex);
-            nextPeers.push(previousPeers[matchedIndex]!);
+            const reused = previousPeers[matchedIndex]!;
+            const existingPeer = yield* getProjectionWithPendingEvents(
+              reused.peerThreadId,
+              events,
+            ).pipe(Effect.option);
+            if (
+              Option.isSome(existingPeer) &&
+              (existingPeer.value.thread.lineage.parentThreadId !== thread.id ||
+                existingPeer.value.thread.lineage.relationshipToParent !== "subagent")
+            ) {
+              yield* emit(
+                events,
+                command,
+              )({
+                type: "thread.metadata-updated",
+                threadId: reused.peerThreadId,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  ...existingPeer.value.thread,
+                  lineage: {
+                    parentThreadId: thread.id,
+                    relationshipToParent: "subagent",
+                    rootThreadId: thread.lineage.rootThreadId,
+                  },
+                },
+              });
+            }
+            nextPeers.push(reused);
             continue;
           }
           const peerThreadId = ThreadId.make(
@@ -3545,6 +3574,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               creationSource: "server",
             },
             events,
+            {
+              parentThreadId: thread.id,
+              relationshipToParent: "subagent",
+              rootThreadId: thread.lineage.rootThreadId,
+            },
           );
           if (source !== null) {
             const peer = yield* getProjectionWithPendingEvents(peerThreadId, events);

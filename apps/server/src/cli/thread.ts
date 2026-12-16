@@ -422,6 +422,12 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Thread title. Defaults to the message's first line."),
     Flag.optional,
   ),
+  folder: Flag.String("folder").pipe(
+    Flag.withDescription(
+      "Sidebar folder name for the new thread. Defaults to the External folder.",
+    ),
+    Flag.optional,
+  ),
   provider: Flag.String("provider").pipe(
     Flag.withDescription("Provider instance id. Pass with --model."),
     Flag.optional,
@@ -464,6 +470,10 @@ const threadStartCommand = Command.make("start", {
               projectId: project.id,
               title,
               message,
+              ...Option.match(flags.folder, {
+                onNone: () => ({}),
+                onSome: (folderName) => ({ folderName }),
+              }),
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(Option.isSome(flags.provider) && Option.isSome(flags.model)
                 ? {

@@ -22,6 +22,16 @@ export const ThreadFolder = Schema.Struct({
 });
 export type ThreadFolder = typeof ThreadFolder.Type;
 
+export const EXTERNAL_THREAD_FOLDER_ID = ThreadFolderId.make("external");
+export const EXTERNAL_THREAD_FOLDER_NAME = "External";
+
+export const EXTERNAL_THREAD_FOLDER: ThreadFolder = {
+  id: EXTERNAL_THREAD_FOLDER_ID,
+  name: EXTERNAL_THREAD_FOLDER_NAME,
+  parentId: null,
+  icon: { kind: "lucide", name: "folder", color: "cyan" },
+};
+
 /** Normalizes user-typed folder text to a schema-safe name, or null when empty. */
 export function normalizeThreadFolderName(raw: string): string | null {
   const cleaned = raw

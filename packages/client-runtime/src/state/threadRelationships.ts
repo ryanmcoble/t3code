@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
+import { councilPeersOf } from "@t3tools/shared/council";
 import * as DateTime from "effect/DateTime";
 
 export type ThreadRelationshipKind = "parent" | "fork" | "subagent" | "transfer";
@@ -109,6 +110,17 @@ export function deriveThreadRelationshipGraph(input: {
             ? child.status
             : subagent.status),
       });
+    }
+    if (input.projection.thread.collaboration?.mode === "council") {
+      for (const peer of councilPeersOf(input.projection.thread.collaboration)) {
+        const peerShell = threadsById.get(peer.peerThreadId);
+        addEdge({
+          sourceThreadId: ownerThreadId,
+          targetThreadId: peer.peerThreadId,
+          kind: "subagent",
+          status: peerShell?.activityRunStatus ?? peerShell?.status ?? null,
+        });
+      }
     }
     for (const transfer of input.projection.contextTransfers) {
       if (transfer.sourceThreadId === transfer.targetThreadId) continue;

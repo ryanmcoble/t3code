@@ -39,6 +39,11 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  councilPeersOf,
+  formatModelSelectionOptions,
+  isCouncilPeerThreadId,
+} from "@t3tools/shared/council";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { groupBy } from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -53,6 +58,7 @@ import {
   PlusIcon,
   SquareIcon,
   UnplugIcon,
+  UsersIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -127,6 +133,7 @@ function ThreadLineageRowList(props: {
 
 function ThreadLineageGroup(props: {
   readonly label: string | null;
+  readonly icon?: typeof BotIcon;
   readonly rows: ReadonlyArray<ThreadRelationshipWalkRow>;
   readonly expanded: boolean;
   readonly children: (rows: ReadonlyArray<ThreadRelationshipWalkRow>) => ReactNode;
@@ -137,12 +144,13 @@ function ThreadLineageGroup(props: {
   const failedCount = props.rows.filter(
     ({ edge }) => edge.status === "failed" || edge.status === "error",
   ).length;
+  const GroupIcon = props.icon ?? BotIcon;
   if (props.rows.length === 0) return null;
   return (
     <div>
       {props.label ? (
         <ThreadDetailsControl aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          <GroupIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
           <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
             {props.label}
           </span>
@@ -174,9 +182,16 @@ function ThreadLineageGroup(props: {
   );
 }
 
-function relationshipLabel(edge: ThreadRelationshipEdge, currentThreadId: ThreadId) {
+function relationshipLabel(
+  edge: ThreadRelationshipEdge,
+  currentThreadId: ThreadId,
+  isCouncilPeer: boolean,
+) {
   if (edge.kind === "transfer") return "Context transfer";
   if (edge.kind === "subagent") {
+    if (isCouncilPeer) {
+      return edge.sourceThreadId === currentThreadId ? "Council peer" : "Lead thread";
+    }
     return edge.sourceThreadId === currentThreadId ? "Subagent" : "Parent agent";
   }
   return edge.sourceThreadId === currentThreadId ? "Fork" : "Parent thread";
@@ -443,13 +458,28 @@ export function ThreadRelationshipsPanel(props: {
   const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null;
   const canDetach = projection ? canDetachThreadProviderSession(projection) : false;
 
+  const councilPeerByThreadId = new Map(
+    projection?.thread.collaboration?.mode === "council"
+      ? councilPeersOf(projection.thread.collaboration).map(
+          (peer) => [peer.peerThreadId, peer] as const,
+        )
+      : [],
+  );
+
   const {
     related = [],
+    council = [],
     active = [],
     previous = [],
   } = groupBy(relationshipRows, ({ edge }) => {
     if (edge.kind !== "subagent" || isParentThreadRelationship(edge, props.threadId))
       return "related";
+    if (
+      isCouncilPeerThreadId(edge.targetThreadId) ||
+      councilPeerByThreadId.has(edge.targetThreadId)
+    ) {
+      return "council";
+    }
     return ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(
       edge.status ?? "",
     )
@@ -457,9 +487,10 @@ export function ThreadRelationshipsPanel(props: {
       : "active";
   });
   const groups = [
-    { id: "related", label: null, rows: related, expanded: true },
-    { id: "active", label: null, rows: active, expanded: true },
-    { id: "previous", label: "Previous agents", rows: previous, expanded: false },
+    { id: "related", label: null, icon: BotIcon, rows: related, expanded: true },
+    { id: "council", label: "Council peers", icon: UsersIcon, rows: council, expanded: true },
+    { id: "active", label: null, icon: BotIcon, rows: active, expanded: true },
+    { id: "previous", label: "Previous agents", icon: BotIcon, rows: previous, expanded: false },
   ];
   // Tasks running in a linked environment have no thread here; they get their own rows.
   const remoteSubagents = (projection?.subagents ?? []).filter(
@@ -469,7 +500,9 @@ export function ThreadRelationshipsPanel(props: {
   const runningCount =
     (projection?.subagents.filter(
       (agent) => agent.childThreadId === null && agent.status === "running",
-    ).length ?? 0) + active.filter(({ edge }) => edge.status === "running").length;
+    ).length ?? 0) +
+    active.filter(({ edge }) => edge.status === "running").length +
+    council.filter(({ edge }) => edge.status === "running").length;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
@@ -558,6 +591,7 @@ export function ThreadRelationshipsPanel(props: {
         runningCount > 0 ||
         canDetach ||
         related.length > 0 ||
+        council.length > 0 ||
         active.length > 0 ||
         delegatedFrom !== undefined
       }
@@ -604,16 +638,22 @@ export function ThreadRelationshipsPanel(props: {
               const isSubagent = edge.kind === "subagent";
               const isMergeTarget = threadId === mergeTargetThreadId;
               const isParent = isParentThreadRelationship(edge, props.threadId);
+              const isCouncilPeer =
+                isCouncilPeerThreadId(edge.targetThreadId) ||
+                councilPeerByThreadId.has(edge.targetThreadId);
+              const councilPeer = !isParent ? councilPeerByThreadId.get(threadId) : undefined;
               const rowStatus =
                 (isParent && threadId === parentRef?.threadId
                   ? (node?.thread?.activityRunStatus ?? parentNativeStatus)
                   : undefined) ?? threadRelationshipRowStatus(graph, { threadId, edge });
               const RelationshipIcon = isParent
                 ? CornerLeftUpIcon
-                : isSubagent
-                  ? BotIcon
-                  : GitForkIcon;
-              const relationship = relationshipLabel(edge, props.threadId);
+                : isCouncilPeer
+                  ? UsersIcon
+                  : isSubagent
+                    ? BotIcon
+                    : GitForkIcon;
+              const relationship = relationshipLabel(edge, props.threadId, isCouncilPeer);
               const projectedAgent =
                 isSubagent && !isParent ? subagentsByThreadId.get(threadId) : undefined;
               const workflowGroup =
@@ -635,18 +675,26 @@ export function ThreadRelationshipsPanel(props: {
                     ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&
                 agent.startedAt &&
                 ["pending", "running", "waiting"].includes(agent.status);
+              const councilPeerTitle = (() => {
+                if (!councilPeer) return null;
+                const opts = formatModelSelectionOptions(councilPeer.model);
+                return opts ? `${councilPeer.model.model} (${opts})` : councilPeer.model.model;
+              })();
               const threadTitle = relationshipThreadTitle({
                 title:
                   workflowGroup?.workflow.workflowName ??
+                  councilPeerTitle ??
                   node?.thread?.title ??
                   agent?.title ??
                   threadId,
-                isSubagent,
+                isSubagent: isSubagent && !isCouncilPeer,
               });
               const provider = providers?.find(
                 (entry) =>
                   entry.instanceId ===
-                  (agent?.providerInstanceId ?? node?.thread?.providerInstanceId),
+                  (agent?.providerInstanceId ??
+                    councilPeer?.model.instanceId ??
+                    node?.thread?.providerInstanceId),
               );
               const providerDriver = agent?.driver ?? provider?.driver;
               const canStopWorkflow =

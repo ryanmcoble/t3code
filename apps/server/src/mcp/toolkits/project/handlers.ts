@@ -1,6 +1,12 @@
 import {
   CommandId,
+  EXTERNAL_THREAD_FOLDER,
+  EXTERNAL_THREAD_FOLDER_ID,
+  EXTERNAL_THREAD_FOLDER_NAME,
   MessageId,
+  normalizeThreadFolderName,
+  type ThreadFolder,
+  ThreadFolderId,
   ThreadId,
   OrchestratorMcpFailure,
   ProjectId,
@@ -69,6 +75,102 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
   const digest = yield* crypto.digest("SHA-256", bytes).pipe(Effect.mapError(unavailable));
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
+});
+
+const makeThreadFolderId = Effect.fn("mcp.makeThreadFolderId")(function* (
+  name: string,
+  existingIds: ReadonlySet<string>,
+) {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  if (base.length > 0 && !existingIds.has(base)) {
+    return ThreadFolderId.make(base);
+  }
+  const crypto = yield* Crypto.Crypto;
+  const suffix = (yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable)))
+    .replace(/-/g, "")
+    .slice(0, 8);
+  const candidate = base.length > 0 ? `${base.slice(0, 55)}-${suffix}` : `folder-${suffix}`;
+  return ThreadFolderId.make(candidate);
+});
+
+const ensureExternalFolder = Effect.fn("mcp.ensureExternalFolder")(function* (
+  folders: ReadonlyArray<ThreadFolder>,
+) {
+  const existing = folders.find(
+    (folder) =>
+      folder.id === EXTERNAL_THREAD_FOLDER_ID ||
+      folder.name.toLowerCase() === EXTERNAL_THREAD_FOLDER_NAME.toLowerCase(),
+  );
+  if (existing !== undefined) {
+    return { folder: existing, folders, changed: false };
+  }
+  const nextFolders = [...folders, EXTERNAL_THREAD_FOLDER];
+  return { folder: EXTERNAL_THREAD_FOLDER, folders: nextFolders, changed: true };
+});
+
+const resolveLaunchFolderId = Effect.fn("mcp.resolveLaunchFolderId")(function* (input: {
+  readonly replaying: boolean;
+  readonly isExternal: boolean;
+  readonly folderId?: ThreadFolderId | null;
+  readonly folderName?: string;
+}) {
+  if (input.replaying) return undefined;
+  if (input.folderId !== undefined) return input.folderId;
+
+  const normalizedName =
+    input.folderName === undefined ? null : normalizeThreadFolderName(input.folderName);
+  if (normalizedName === null && !input.isExternal) return undefined;
+
+  const settingsService = yield* ServerSettings.ServerSettingsService;
+  const settings = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
+
+  if (normalizedName === null) {
+    const ensured = yield* ensureExternalFolder(settings.threadFolders);
+    if (ensured.changed) {
+      yield* settingsService
+        .updateSettings({ threadFolders: [...ensured.folders] })
+        .pipe(Effect.mapError(unavailable));
+    }
+    return ensured.folder.id;
+  }
+
+  const lower = normalizedName.toLowerCase();
+  const matched = settings.threadFolders.find(
+    (folder) =>
+      folder.name.toLowerCase() === lower ||
+      (lower === EXTERNAL_THREAD_FOLDER_NAME.toLowerCase() &&
+        folder.id === EXTERNAL_THREAD_FOLDER_ID),
+  );
+  if (matched !== undefined) return matched.id;
+
+  let nextFolders = [...settings.threadFolders];
+  let parentId: ThreadFolderId | null = null;
+  if (input.isExternal && lower !== EXTERNAL_THREAD_FOLDER_NAME.toLowerCase()) {
+    const ensured = yield* ensureExternalFolder(nextFolders);
+    nextFolders = [...ensured.folders];
+    parentId = ensured.folder.id;
+  }
+
+  const folderId =
+    lower === EXTERNAL_THREAD_FOLDER_NAME.toLowerCase()
+      ? EXTERNAL_THREAD_FOLDER_ID
+      : yield* makeThreadFolderId(normalizedName, new Set(nextFolders.map((folder) => folder.id)));
+  const created: ThreadFolder =
+    folderId === EXTERNAL_THREAD_FOLDER_ID
+      ? EXTERNAL_THREAD_FOLDER
+      : {
+          id: folderId,
+          name: normalizedName,
+          parentId,
+        };
+  yield* settingsService
+    .updateSettings({ threadFolders: [...nextFolders, created] })
+    .pipe(Effect.mapError(unavailable));
+  return created.id;
 });
 
 const access = Effect.gen(function* () {
@@ -208,11 +310,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 Effect.orElseSucceed(() => runtimeMode),
               )
             : runtimeMode;
+        const folderId = yield* resolveLaunchFolderId({
+          replaying,
+          isExternal: caller === undefined && input.delegatedFrom === undefined,
+          ...(input.folderId === undefined ? {} : { folderId: input.folderId }),
+          ...(input.folderName === undefined ? {} : { folderName: input.folderName }),
+        });
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
           projectId,
           title: input.title,
+          ...(folderId === undefined ? {} : { folderId }),
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
