@@ -97,9 +97,7 @@ const makeThreadFolderId = Effect.fn("mcp.makeThreadFolderId")(function* (
   return ThreadFolderId.make(candidate);
 });
 
-const ensureExternalFolder = Effect.fn("mcp.ensureExternalFolder")(function* (
-  folders: ReadonlyArray<ThreadFolder>,
-) {
+function ensureExternalFolder(folders: ReadonlyArray<ThreadFolder>) {
   const existing = folders.find(
     (folder) =>
       folder.id === EXTERNAL_THREAD_FOLDER_ID ||
@@ -110,7 +108,7 @@ const ensureExternalFolder = Effect.fn("mcp.ensureExternalFolder")(function* (
   }
   const nextFolders = [...folders, EXTERNAL_THREAD_FOLDER];
   return { folder: EXTERNAL_THREAD_FOLDER, folders: nextFolders, changed: true };
-});
+}
 
 const resolveLaunchFolderId = Effect.fn("mcp.resolveLaunchFolderId")(function* (input: {
   readonly replaying: boolean;
@@ -129,7 +127,7 @@ const resolveLaunchFolderId = Effect.fn("mcp.resolveLaunchFolderId")(function* (
   const settings = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
 
   if (normalizedName === null) {
-    const ensured = yield* ensureExternalFolder(settings.threadFolders);
+    const ensured = ensureExternalFolder(settings.threadFolders);
     if (ensured.changed) {
       yield* settingsService
         .updateSettings({ threadFolders: [...ensured.folders] })
@@ -150,7 +148,7 @@ const resolveLaunchFolderId = Effect.fn("mcp.resolveLaunchFolderId")(function* (
   let nextFolders = [...settings.threadFolders];
   let parentId: ThreadFolderId | null = null;
   if (input.isExternal && lower !== EXTERNAL_THREAD_FOLDER_NAME.toLowerCase()) {
-    const ensured = yield* ensureExternalFolder(nextFolders);
+    const ensured = ensureExternalFolder(nextFolders);
     nextFolders = [...ensured.folders];
     parentId = ensured.folder.id;
   }

@@ -5,6 +5,7 @@ import {
   type OrchestrationV2Run,
   type ThreadCollaborationCouncilPeer,
   type ThreadCollaborationSelection,
+  type ThreadId,
 } from "@t3tools/contracts";
 
 export const MAX_COLLABORATION_MODELS = 4;
@@ -19,8 +20,13 @@ export function addressCouncil(text: string, recipient: CouncilRecipient = "Both
   return `@${recipient.toLowerCase()} ${text}`;
 }
 
-export function councilPeerMessageId(source: MessageId, comparison: boolean) {
-  return MessageId.make(`council-${comparison ? "check" : "reply"}:${source}`);
+export function councilPeerMessageId(
+  source: MessageId,
+  comparison: boolean,
+  peerThreadId?: ThreadId,
+) {
+  const base = `council-${comparison ? "check" : "reply"}:${source}`;
+  return MessageId.make(peerThreadId ? `${base}:${peerThreadId}` : base);
 }
 
 export function councilComparisonId(run: OrchestrationV2Run) {
@@ -88,7 +94,8 @@ export function comparableCouncilPair(
   if (
     left?.status !== "completed" ||
     right?.status !== "completed" ||
-    right.userMessageId !== councilPeerMessageId(left.userMessageId, false) ||
+    (right.userMessageId !== councilPeerMessageId(left.userMessageId, false, right.threadId) &&
+      right.userMessageId !== councilPeerMessageId(left.userMessageId, false)) ||
     lead.some(busy) ||
     peer.some(busy)
   )

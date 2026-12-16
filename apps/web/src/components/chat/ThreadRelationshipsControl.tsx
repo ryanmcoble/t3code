@@ -466,19 +466,29 @@ export function ThreadRelationshipsPanel(props: {
       : [],
   );
 
+  // Drop retired Council peer threads that were archived or never ran (0-run ghosts).
+  const visibleRelationshipRows = relationshipRows.filter(({ threadId, edge }) => {
+    if (isParentThreadRelationship(edge, props.threadId)) return true;
+    if (!isCouncilPeerThreadId(edge.targetThreadId)) return true;
+    if (councilPeerByThreadId.has(edge.targetThreadId)) return true;
+    const node = graph.nodes.get(threadId);
+    if (node?.thread == null) return false;
+    return node.thread.archivedAt === null && node.thread.latestRunId !== null;
+  });
+
   const {
     related = [],
     council = [],
     active = [],
     previous = [],
-  } = groupBy(relationshipRows, ({ edge }) => {
+  } = groupBy(visibleRelationshipRows, ({ edge }) => {
     if (edge.kind !== "subagent" || isParentThreadRelationship(edge, props.threadId))
       return "related";
-    if (
-      isCouncilPeerThreadId(edge.targetThreadId) ||
-      councilPeerByThreadId.has(edge.targetThreadId)
-    ) {
+    if (councilPeerByThreadId.has(edge.targetThreadId)) {
       return "council";
+    }
+    if (isCouncilPeerThreadId(edge.targetThreadId)) {
+      return "previous";
     }
     return ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(
       edge.status ?? "",
@@ -508,7 +518,7 @@ export function ThreadRelationshipsPanel(props: {
   const delegatedFrom = currentThread?.delegatedFrom;
 
   if (
-    relationshipRows.length === 0 &&
+    visibleRelationshipRows.length === 0 &&
     runningCount === 0 &&
     remoteSubagents.length === 0 &&
     delegatedFrom === undefined
@@ -676,9 +686,12 @@ export function ThreadRelationshipsPanel(props: {
                 agent.startedAt &&
                 ["pending", "running", "waiting"].includes(agent.status);
               const councilPeerTitle = (() => {
-                if (!councilPeer) return null;
-                const opts = formatModelSelectionOptions(councilPeer.model);
-                return opts ? `${councilPeer.model.model} (${opts})` : councilPeer.model.model;
+                const selection =
+                  councilPeer?.model ??
+                  (isCouncilPeer && !isParent ? node?.thread?.modelSelection : undefined);
+                if (!selection) return null;
+                const opts = formatModelSelectionOptions(selection);
+                return opts ? `${selection.model} (${opts})` : selection.model;
               })();
               const threadTitle = relationshipThreadTitle({
                 title:

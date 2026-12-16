@@ -73,8 +73,13 @@ export function councilRows(
     }
 
     for (const message of prompts) {
-      const comparison = peerRuns.get(councilPeerMessageId(message.id, true));
-      const run = comparison ?? peerRuns.get(councilPeerMessageId(message.id, false));
+      const comparison =
+        peerRuns.get(councilPeerMessageId(message.id, true, peer.thread.id)) ??
+        peerRuns.get(councilPeerMessageId(message.id, true));
+      const run =
+        comparison ??
+        peerRuns.get(councilPeerMessageId(message.id, false, peer.thread.id)) ??
+        peerRuns.get(councilPeerMessageId(message.id, false));
       if (!run) continue;
       if (comparison) {
         rows.set(message.id, { ...rows.get(message.id), comparison: true });

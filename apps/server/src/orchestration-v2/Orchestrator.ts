@@ -3510,11 +3510,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           readonly peerThreadId: ThreadId;
         }> = [];
         for (const [index, selectedModel] of selectedModels.entries()) {
-          const matchedIndex = previousPeers.findIndex(
+          // Prefer exact match (including options), then fall back to same (instanceId, model)
+          // so changing reasoning/fast traits updates the peer in place instead of spawning a duplicate.
+          const exactMatchIndex = previousPeers.findIndex(
             (existing, candidateIndex) =>
               !reusableByIndex.has(candidateIndex) &&
               sameModelSelection(existing.model, selectedModel),
           );
+          const matchedIndex =
+            exactMatchIndex >= 0
+              ? exactMatchIndex
+              : previousPeers.findIndex(
+                  (existing, candidateIndex) =>
+                    !reusableByIndex.has(candidateIndex) &&
+                    existing.model.instanceId === selectedModel.instanceId &&
+                    existing.model.model === selectedModel.model,
+                );
           if (matchedIndex >= 0) {
             reusableByIndex.add(matchedIndex);
             const reused = previousPeers[matchedIndex]!;
@@ -3522,11 +3533,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               reused.peerThreadId,
               events,
             ).pipe(Effect.option);
-            if (
+            const needsLineageRepair =
               Option.isSome(existingPeer) &&
               (existingPeer.value.thread.lineage.parentThreadId !== thread.id ||
-                existingPeer.value.thread.lineage.relationshipToParent !== "subagent")
-            ) {
+                existingPeer.value.thread.lineage.relationshipToParent !== "subagent");
+            const needsModelUpdate =
+              Option.isSome(existingPeer) &&
+              !sameModelSelection(existingPeer.value.thread.modelSelection, selectedModel);
+            if (Option.isSome(existingPeer) && (needsLineageRepair || needsModelUpdate)) {
               yield* emit(
                 events,
                 command,
@@ -3536,6 +3550,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 occurredAt: yield* DateTime.now,
                 payload: {
                   ...existingPeer.value.thread,
+                  modelSelection: selectedModel,
                   lineage: {
                     parentThreadId: thread.id,
                     relationshipToParent: "subagent",
@@ -3544,7 +3559,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 },
               });
             }
-            nextPeers.push(reused);
+            nextPeers.push({ model: selectedModel, peerThreadId: reused.peerThreadId });
             continue;
           }
           const peerThreadId = ThreadId.make(
@@ -3616,6 +3631,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         importedHistorySources = importedHistorySources?.filter(
           (source) => !removedPeerIds.has(source.threadId),
         );
+        // Archive removed peer threads that never ran so idle ghost peers do not clutter Lineage.
+        for (const removedPeerId of removedPeerIds) {
+          const removedPeer = yield* getProjectionWithPendingEvents(removedPeerId, events).pipe(
+            Effect.option,
+          );
+          if (
+            Option.isSome(removedPeer) &&
+            removedPeer.value.thread.archivedAt === null &&
+            removedPeer.value.runs.length === 0
+          ) {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "thread.metadata-updated",
+              threadId: removedPeerId,
+              occurredAt: now,
+              payload: {
+                ...removedPeer.value.thread,
+                archivedAt: now,
+              },
+            });
+          }
+        }
       }
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
@@ -13624,12 +13663,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* dispatchMessage(
               {
                 ...shared,
-                commandId:
-                  peerIndex === 0
-                    ? shared.commandId
-                    : CommandId.make(`${shared.commandId}:peer:${peerIndex}`),
+                commandId: CommandId.make(`${shared.commandId}:peer:${peerIndex}`),
                 threadId: peerEntry.peerThreadId,
-                messageId: councilPeerMessageId(command.messageId, crossCheck),
+                messageId: councilPeerMessageId(
+                  command.messageId,
+                  crossCheck,
+                  peerEntry.peerThreadId,
+                ),
                 modelSelection: peerEntry.model,
                 text: crossCheck
                   ? crossCheckPrompt(leadAnswer!)

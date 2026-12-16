@@ -1266,8 +1266,14 @@ it.effect("persists Council peers, routes mentions, and cross-checks completed a
           item.runId === null,
       ),
     );
-    assert.equal(peer.runs[0]?.userMessageId, "council-reply:message:council:both");
-    assert.equal(peer.runs[1]?.userMessageId, "council-check:message:council:cross-check");
+    assert.equal(
+      peer.runs[0]?.userMessageId,
+      `council-reply:message:council:both:${setup.peerThreadId}`,
+    );
+    assert.equal(
+      peer.runs[1]?.userMessageId,
+      `council-check:message:council:cross-check:${setup.peerThreadId}`,
+    );
     assert.lengthOf(lead.runs, 3);
     assert.lengthOf(peer.runs, 3);
     assert.includeMembers(
@@ -1281,6 +1287,134 @@ it.effect("persists Council peers, routes mentions, and cross-checks completed a
     // The peer works under the lead's permissions instead of stalling on hidden approvals.
     assert.equal(peer.thread.runtimeMode, "full-access");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "preserves every peer's message row in multi-peer Council and updates peer options in place",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:council-multi");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-council-multi"),
+        threadId,
+        projectId: ProjectId.make("project:council-multi"),
+        title: "Multi-peer Council",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const peer1Model = {
+        instanceId: reviewInstanceId,
+        model: "review",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      const peer2Model = {
+        instanceId: modelSelection.instanceId,
+        model: "second-peer",
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("configure-council-multi-1"),
+        threadId,
+        collaboration: { mode: "council", model: peer1Model, models: [peer1Model, peer2Model] },
+      });
+      const initial = (yield* projections.getThread(threadId)).collaboration;
+      assert.isTrue(initial?.mode === "council");
+      if (initial?.mode !== "council" || !initial.peers) return;
+      assert.lengthOf(initial.peers, 2);
+      const [firstPeer, secondPeer] = initial.peers;
+
+      // Updating peer 1's reasoning option reuses the exact same peer thread in place.
+      const updatedPeer1Model = {
+        instanceId: reviewInstanceId,
+        model: "review",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("configure-council-multi-2"),
+        threadId,
+        collaboration: {
+          mode: "council",
+          model: updatedPeer1Model,
+          models: [updatedPeer1Model, peer2Model],
+        },
+      });
+      const afterOptionUpdate = (yield* projections.getThread(threadId)).collaboration;
+      assert.isTrue(afterOptionUpdate?.mode === "council");
+      if (afterOptionUpdate?.mode !== "council" || !afterOptionUpdate.peers) return;
+      assert.equal(afterOptionUpdate.peers[0]?.peerThreadId, firstPeer!.peerThreadId);
+      assert.equal(afterOptionUpdate.peers[1]?.peerThreadId, secondPeer!.peerThreadId);
+      assert.deepEqual(
+        (yield* projections.getThread(firstPeer!.peerThreadId)).modelSelection,
+        updatedPeer1Model,
+      );
+
+      // Adding and then removing a never-run 3rd peer auto-archives it so idle ghosts stay out of Lineage.
+      const thirdPeerModel = { instanceId: modelSelection.instanceId, model: "third-peer" };
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("configure-council-multi-3"),
+        threadId,
+        collaboration: {
+          mode: "council",
+          model: updatedPeer1Model,
+          models: [updatedPeer1Model, peer2Model, thirdPeerModel],
+        },
+      });
+      const withThird = (yield* projections.getThread(threadId)).collaboration;
+      assert.isTrue(withThird?.mode === "council");
+      if (withThird?.mode !== "council" || !withThird.peers) return;
+      const thirdPeerId = withThird.peers[2]!.peerThreadId;
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("configure-council-multi-4"),
+        threadId,
+        collaboration: {
+          mode: "council",
+          model: updatedPeer1Model,
+          models: [updatedPeer1Model, peer2Model],
+        },
+      });
+      assert.isNotNull((yield* projections.getThread(thirdPeerId)).archivedAt);
+
+      // Dispatching a shared prompt gives every peer its own non-colliding message row.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send-council-multi"),
+        threadId,
+        messageId: MessageId.make("message:council-multi:1"),
+        text: "Compare training from scratch vs post-training",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const peer1Records = yield* projections.getThreadRecords(firstPeer!.peerThreadId, [
+        "messages",
+        "runs",
+      ]);
+      const peer2Records = yield* projections.getThreadRecords(secondPeer!.peerThreadId, [
+        "messages",
+        "runs",
+      ]);
+      assert.lengthOf(peer1Records.runs, 1);
+      assert.lengthOf(peer2Records.runs, 1);
+      assert.notEqual(peer1Records.runs[0]?.userMessageId, peer2Records.runs[0]?.userMessageId);
+      assert.isTrue(
+        peer1Records.messages.some((message) => message.id === peer1Records.runs[0]?.userMessageId),
+      );
+      assert.isTrue(
+        peer2Records.messages.some((message) => message.id === peer2Records.runs[0]?.userMessageId),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("exchanges Council answers each turn and keeps the peer on the lead's permissions", () =>
