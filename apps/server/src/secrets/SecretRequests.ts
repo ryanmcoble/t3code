@@ -27,7 +27,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -39,9 +38,6 @@ import { formatCredentialInputForDelivery, makeCredentialKeychain } from "./Cred
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
 const REF_PATTERN = /^secret-ref:[0-9a-f]{32}$/;
-const SECRET_REF_TTL_MS = 24 * 60 * 60 * 1000;
-const STORE_NAME_PATTERN = /^(secret-request-[0-9a-f]{32})\.bin$/;
-const FILE_NAME_PATTERN = /^[0-9a-f]{32}(\.partial)?$/;
 
 const refFor = (salt: string, threadId: ThreadId, turnItemId: string) =>
   SecretRef.make(
@@ -387,10 +383,6 @@ const make = Effect.gen(function* () {
     if (Option.isNone(decoded) || decoded.value.projectId !== input.projectId) {
       return yield* new SecretRequestError({ reason: "ref_unavailable" });
     }
-    if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
-      yield* removeLogged(storeName(input.ref));
-      return yield* new SecretRequestError({ reason: "ref_expired" });
-    }
     return decoded.value.value;
   });
 
@@ -458,52 +450,6 @@ const make = Effect.gen(function* () {
       return yield* removeStored;
     }).pipe(consumeLock.withPermits(1));
   });
-
-  const sweepExpired = Effect.gen(function* () {
-    if (store.directory === undefined) return;
-    const now = yield* Clock.currentTimeMillis;
-    const names = (yield* fileSystem.readDirectory(store.directory)).flatMap((file) => {
-      const match = STORE_NAME_PATTERN.exec(file);
-      return match?.[1] === undefined ? [] : [match[1]];
-    });
-    let removed = 0;
-    for (const name of names) {
-      const stored = yield* store.get(name).pipe(Effect.orElseSucceed(Option.none));
-      const decoded = Option.flatMap(stored, (bytes) =>
-        decodeStored(new TextDecoder().decode(bytes)),
-      );
-      if (Option.isSome(decoded) && now - decoded.value.savedAt <= SECRET_REF_TTL_MS) continue;
-      if (yield* removeLogged(name)) removed += 1;
-    }
-    yield* Effect.annotateCurrentSpan({ "secret_request.expired_removed": removed });
-  }).pipe(
-    Effect.catchCause((cause) => Effect.logWarning("Could not sweep expired secret refs", cause)),
-    Effect.withSpan("SecretRequests.sweepExpired"),
-  );
-  const sweepExpiredFiles = Effect.gen(function* () {
-    if (filesDir === undefined || !(yield* fileSystem.exists(filesDir))) return;
-    const now = yield* Clock.currentTimeMillis;
-    let removed = 0;
-    for (const name of yield* fileSystem.readDirectory(filesDir)) {
-      if (!FILE_NAME_PATTERN.test(name)) continue;
-      const file = path.join(filesDir, name);
-      const { mtime } = yield* fileSystem.stat(file);
-      if (Option.exists(mtime, (time) => now - time.getTime() <= SECRET_REF_TTL_MS)) continue;
-      yield* fileSystem.remove(file);
-      removed += 1;
-    }
-    yield* Effect.annotateCurrentSpan({ "secret_request.expired_files_removed": removed });
-  }).pipe(
-    Effect.catchCause((cause) => Effect.logWarning("Could not sweep expired secret files", cause)),
-    Effect.withSpan("SecretRequests.sweepExpiredFiles"),
-  );
-  const sweep = Effect.andThen(sweepExpired, sweepExpiredFiles);
-  yield* sweep;
-  yield* sweep.pipe(
-    Effect.delay("1 hour"),
-    Effect.repeat(Schedule.spaced("1 hour")),
-    Effect.forkScoped,
-  );
 
   return SecretRequests.of({
     answer,

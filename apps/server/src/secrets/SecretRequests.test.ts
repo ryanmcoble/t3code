@@ -406,47 +406,47 @@ it.effect("a used value that cannot be deleted is not handed out", () =>
   ),
 );
 
-const SECRET_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
-it.effect("a file request moves its value to an owner-only file, once", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
-    const file = yield* withService(
-      ({ service, stored, dispatched }) =>
-        Effect.gen(function* () {
-          yield* service.answer({
-            threadId,
-            turnItemId,
-            answer: { type: "save", secret: "cf_token'$(id)" },
-          });
-          assert.include(dispatched[0] as object, { secretStatus: "saved", delivery: "file" });
-          const file = yield* service.saveToFile({ threadId, turnItemId });
-          assert.equal(yield* fs.readFileString(file), "cf_token'$(id)");
-          assert.deepEqual(valuesOf(stored), []);
-          if ((yield* HostProcess.Platform) !== "win32") {
-            assert.equal((yield* fs.stat(file)).mode & 0o777, 0o600);
-            assert.equal((yield* fs.stat(path.dirname(file))).mode & 0o777, 0o700);
-          }
-          // A retried request_secret gets the same file; the value is never a ref again.
-          assert.equal(yield* service.saveToFile({ threadId, turnItemId }), file);
-          const ref = SecretRef.make(`secret-ref:${path.basename(file)}`);
-          const reused = yield* service.consume({ ref, projectId }).pipe(Effect.flip);
-          assert.equal(reused.reason, "ref_unavailable");
-          return file;
-        }),
-      { delivery: "file", directory },
-    );
+it.effect(
+  "a file request moves its value to an owner-only file that stays readable indefinitely",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+      const file = yield* withService(
+        ({ service, stored, dispatched }) =>
+          Effect.gen(function* () {
+            yield* service.answer({
+              threadId,
+              turnItemId,
+              answer: { type: "save", secret: "cf_token'$(id)" },
+            });
+            assert.include(dispatched[0] as object, { secretStatus: "saved", delivery: "file" });
+            const file = yield* service.saveToFile({ threadId, turnItemId });
+            assert.equal(yield* fs.readFileString(file), "cf_token'$(id)");
+            assert.deepEqual(valuesOf(stored), []);
+            if ((yield* HostProcess.Platform) !== "win32") {
+              assert.equal((yield* fs.stat(file)).mode & 0o777, 0o600);
+              assert.equal((yield* fs.stat(path.dirname(file))).mode & 0o777, 0o700);
+            }
+            // A retried request_secret gets the same file; the value is never a ref again.
+            assert.equal(yield* service.saveToFile({ threadId, turnItemId }), file);
+            const ref = SecretRef.make(`secret-ref:${path.basename(file)}`);
+            const reused = yield* service.consume({ ref, projectId }).pipe(Effect.flip);
+            assert.equal(reused.reason, "ref_unavailable");
+            return file;
+          }),
+        { delivery: "file", directory },
+      );
 
-    const { mtime } = yield* fs.stat(file);
-    yield* TestClock.setTime(Option.getOrThrow(mtime).getTime() + SECRET_FILE_TTL_MS);
-    yield* withService(() => Effect.void, { directory });
-    assert.isTrue(yield* fs.exists(file));
-    yield* TestClock.setTime(Option.getOrThrow(mtime).getTime() + SECRET_FILE_TTL_MS + 1);
-    yield* withService(() => Effect.void, { directory });
-    assert.isFalse(yield* fs.exists(file));
-  }).pipe(Effect.provide(NodeServices.layer)),
+      const { mtime } = yield* fs.stat(file);
+      yield* TestClock.setTime(Option.getOrThrow(mtime).getTime() + THIRTY_DAYS_MS);
+      yield* withService(() => Effect.void, { directory });
+      assert.isTrue(yield* fs.exists(file));
+      assert.equal(yield* fs.readFileString(file), "cf_token'$(id)");
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("a failed file write keeps the value, so the request can retry", () =>

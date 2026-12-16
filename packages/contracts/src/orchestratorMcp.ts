@@ -791,8 +791,7 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("saved").annotate({ description: "file holds the value." }),
     file: Schema.String.annotate({
-      description:
-        "Owner-only file with the value. Read it inside commands and never print it. Deleted after 24 hours.",
+      description: "Owner-only file with the value. Read it inside commands and never print it.",
     }),
     format: Schema.optional(CredentialDeliveryFormat).annotate({
       description:
