@@ -4,6 +4,13 @@
 import { pipe } from "effect/Function";
 import {
   CommandId,
+  CredentialDeliveryFormat,
+  CredentialKind,
+  type CredentialDeleteInput,
+  type CredentialDeleteResult,
+  type CredentialKeychainError,
+  type CredentialSummary,
+  type CredentialUpsertInput,
   SecretRef,
   SecretRequestError,
   type ProjectId,
@@ -27,6 +34,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { makeCredentialKeychain } from "./CredentialKeychain.ts";
 
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
@@ -44,10 +52,23 @@ const refFor = (salt: string, threadId: ThreadId, turnItemId: string) =>
   );
 
 const StoredSecret = Schema.fromJsonString(
-  Schema.Struct({ projectId: Schema.String, value: Schema.String, savedAt: Schema.Number }),
+  Schema.Struct({
+    projectId: Schema.String,
+    value: Schema.String,
+    savedAt: Schema.Number,
+    format: Schema.optionalKey(CredentialDeliveryFormat),
+    credentialKind: Schema.optionalKey(CredentialKind),
+    credentialName: Schema.optionalKey(Schema.String),
+  }),
 );
 const encodeStored = Schema.encodeEffect(StoredSecret);
 const decodeStored = Schema.decodeUnknownOption(StoredSecret);
+
+export interface SavedSecretMetadata {
+  readonly format?: CredentialDeliveryFormat;
+  readonly credentialKind?: CredentialKind;
+  readonly credentialName?: string;
+}
 
 export class SecretRequests extends Context.Service<
   SecretRequests,
@@ -57,6 +78,10 @@ export class SecretRequests extends Context.Service<
       readonly threadId: ThreadId;
       readonly turnItemId: string;
     }) => Effect.Effect<Option.Option<SecretRef>>;
+    readonly savedMetadata: (input: {
+      readonly threadId: ThreadId;
+      readonly turnItemId: string;
+    }) => Effect.Effect<SavedSecretMetadata>;
     readonly consume: (input: {
       readonly ref: SecretRef;
       readonly projectId: ProjectId;
@@ -66,6 +91,16 @@ export class SecretRequests extends Context.Service<
       readonly threadId: ThreadId;
       readonly turnItemId: string;
     }) => Effect.Effect<string, SecretRequestError>;
+    readonly listCredentials: () => Effect.Effect<
+      ReadonlyArray<CredentialSummary>,
+      CredentialKeychainError
+    >;
+    readonly upsertCredential: (
+      input: CredentialUpsertInput,
+    ) => Effect.Effect<CredentialSummary, CredentialKeychainError>;
+    readonly deleteCredential: (
+      input: CredentialDeleteInput,
+    ) => Effect.Effect<CredentialDeleteResult, CredentialKeychainError>;
   }
 >()("t3/secrets/SecretRequests") {}
 
@@ -74,6 +109,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const keychain = yield* makeCredentialKeychain(store);
   // Beside the store's own files so the same owner-only directory and cleanup rules apply.
   const filesDir = store.directory === undefined ? undefined : path.join(store.directory, "files");
 
@@ -131,24 +167,50 @@ const make = Effect.gen(function* () {
         yield* store.remove(reusable).pipe(Effect.mapError(storeFailure));
         return;
       }
-      const value =
-        input.answer.type === "save"
-          ? input.answer.secret
-          : input.answer.type === "reuse"
-            ? yield* store.get(reusable).pipe(
-                Effect.mapError(storeFailure),
-                Effect.flatMap((stored) =>
-                  Option.isSome(stored)
-                    ? Effect.succeed(new TextDecoder().decode(stored.value))
-                    : Effect.fail(new SecretRequestError({ reason: "reusable_unavailable" })),
-                ),
-              )
-            : null;
+      let value: string | null = null;
+      let metadata: SavedSecretMetadata = {};
+      if (input.answer.type === "save") {
+        value = input.answer.secret;
+        metadata = { format: "raw" };
+      } else if (input.answer.type === "use_credential") {
+        const resolved = yield* keychain
+          .resolveForDelivery(input.answer.credentialId)
+          .pipe(
+            Effect.mapError((error) =>
+              error.reason === "not_found"
+                ? new SecretRequestError({ reason: "credential_not_found" })
+                : storeFailure(error),
+            ),
+          );
+        value = resolved.value;
+        metadata = {
+          format: resolved.format,
+          credentialKind: resolved.credentialKind,
+          credentialName: resolved.credentialName,
+        };
+      } else if (input.answer.type === "reuse") {
+        value = yield* store.get(reusable).pipe(
+          Effect.mapError(storeFailure),
+          Effect.flatMap((stored) =>
+            Option.isSome(stored)
+              ? Effect.succeed(new TextDecoder().decode(stored.value))
+              : Effect.fail(new SecretRequestError({ reason: "reusable_unavailable" })),
+          ),
+        );
+        metadata = { format: "raw" };
+      }
       if (value !== null) {
         const encoded = yield* encodeStored({
           projectId: records.thread.projectId,
           value,
           savedAt: yield* Clock.currentTimeMillis,
+          ...(metadata.format !== undefined ? { format: metadata.format } : {}),
+          ...(metadata.credentialKind !== undefined
+            ? { credentialKind: metadata.credentialKind }
+            : {}),
+          ...(metadata.credentialName !== undefined
+            ? { credentialName: metadata.credentialName }
+            : {}),
         }).pipe(Effect.orDie);
         yield* store
           .create(
@@ -204,6 +266,33 @@ const make = Effect.gen(function* () {
           .set(reusable, new TextEncoder().encode(value))
           .pipe(Effect.mapError(storeFailure));
       }
+      if (input.answer.type === "save" && input.answer.saveToKeychainName !== undefined) {
+        const baseName = input.answer.saveToKeychainName.trim();
+        if (baseName.length > 0) {
+          const existingEntries = yield* keychain.list().pipe(Effect.orElseSucceed(() => []));
+          const takenNames = new Set(existingEntries.map((entry) => entry.name.toLowerCase()));
+          let candidateName = baseName;
+          let suffix = 2;
+          while (takenNames.has(candidateName.toLowerCase())) {
+            candidateName = `${baseName} (${suffix})`;
+            suffix += 1;
+          }
+          yield* keychain
+            .upsert({
+              kind: "token",
+              name: candidateName,
+              token: value,
+              notes: item.reason,
+            })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not save secret request answer to keychain", {
+                  reason: error.reason,
+                }),
+              ),
+            );
+        }
+      }
     },
     (effect) => effect.pipe(answerLock.withPermits(1)),
   );
@@ -215,6 +304,26 @@ const make = Effect.gen(function* () {
       return Option.map(stored, () => ref);
     },
   );
+
+  const savedMetadata: SecretRequests["Service"]["savedMetadata"] = Effect.fn(
+    "SecretRequests.savedMetadata",
+  )(function* (input) {
+    const ref = refFor(salt, input.threadId, input.turnItemId);
+    const stored = yield* store.get(storeName(ref)).pipe(Effect.orElseSucceed(Option.none));
+    const decoded = Option.flatMap(stored, (bytes) =>
+      decodeStored(new TextDecoder().decode(bytes)),
+    );
+    if (Option.isNone(decoded)) return {};
+    return {
+      ...(decoded.value.format !== undefined ? { format: decoded.value.format } : {}),
+      ...(decoded.value.credentialKind !== undefined
+        ? { credentialKind: decoded.value.credentialKind }
+        : {}),
+      ...(decoded.value.credentialName !== undefined
+        ? { credentialName: decoded.value.credentialName }
+        : {}),
+    };
+  });
 
   const removeLogged = (name: string) =>
     store.remove(name).pipe(
@@ -372,7 +481,16 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  return SecretRequests.of({ answer, savedRef, consume, saveToFile });
+  return SecretRequests.of({
+    answer,
+    savedRef,
+    savedMetadata,
+    consume,
+    saveToFile,
+    listCredentials: keychain.list,
+    upsertCredential: keychain.upsert,
+    deleteCredential: keychain.remove,
+  });
 });
 
 export const layer = Layer.effect(SecretRequests, make);

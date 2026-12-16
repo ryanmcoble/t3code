@@ -1278,6 +1278,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
+    credentialsList: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:credentials:list",
+      tag: WS_METHODS.credentialsList,
+    }),
     // A cold transcript scan is measured in seconds, so keep the result around
     // long enough that switching windows or re-rendering does not rescan.
     usageSummary: createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -1537,6 +1541,14 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
+    }),
+    upsertCredential: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:credentials:upsert",
+      tag: WS_METHODS.credentialsUpsert,
+    }),
+    deleteCredential: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:credentials:delete",
+      tag: WS_METHODS.credentialsDelete,
     }),
     refreshUsageRates: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-usage-rates",

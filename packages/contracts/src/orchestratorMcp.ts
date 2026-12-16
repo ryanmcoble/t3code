@@ -2,6 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import {
+  CredentialDeliveryFormat,
+  CredentialKind,
+  CredentialSummary,
+} from "./credentialKeychain.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -725,17 +730,33 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;
 
+export const OrchestratorMcpListCredentialsInput = Schema.Struct({
+  query: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Optional case-insensitive filter across credential name, host, username, clientId, and notes.",
+  }),
+  kind: Schema.optional(CredentialKind).annotate({
+    description: "Optional filter by credential type: password, token, or oauth_client.",
+  }),
+});
+export type OrchestratorMcpListCredentialsInput = typeof OrchestratorMcpListCredentialsInput.Type;
+
+export const OrchestratorMcpListCredentialsResult = Schema.Struct({
+  credentials: Schema.Array(CredentialSummary),
+});
+export type OrchestratorMcpListCredentialsResult = typeof OrchestratorMcpListCredentialsResult.Type;
+
 export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   label: TrimmedNonEmptyString.annotate({
-    description: "Card title, such as 'GitHub webhook secret'.",
+    description: "Card title, such as 'GitHub webhook secret' or 'Staging API login'.",
   }),
   reason: TrimmedNonEmptyString.annotate({
-    description: "What it is for and where to get it.",
+    description: "What it is for and where to get it (or which saved keychain credential to pick).",
   }),
   placeholder: Schema.optional(TrimmedNonEmptyString),
   delivery: Schema.optional(Schema.Literals(["secretRef", "file"])).annotate({
     description:
-      'secretRef (default) for a T3 tool. file for a shell CLI: read the path in your command, e.g. TOKEN="$(cat <file>)" wrangler whoami.',
+      'secretRef (default) for a T3 tool. file for a shell CLI: read the path in your command, e.g. TOKEN="$(cat <file>)" wrangler whoami. Structured keychain credentials (password, oauth_client) are written as JSON.',
   }),
   timeoutMs: Schema.optional(
     Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 60 * 60 * 1_000 })),
@@ -752,6 +773,8 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     secretRef: SecretRef.annotate({
       description: "One-use. Pass to a tool that accepts a secretRef. You never see the value.",
     }),
+    credentialKind: Schema.optional(CredentialKind),
+    credentialName: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     status: Schema.Literal("saved").annotate({ description: "file holds the value." }),
@@ -759,6 +782,12 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
       description:
         "Owner-only file with the value. Read it inside commands and never print it. Deleted after 24 hours.",
     }),
+    format: Schema.optional(CredentialDeliveryFormat).annotate({
+      description:
+        'raw: plain secret string (tokens/one-off secrets). json: structured JSON object ({kind:"password",username,password,host?} or {kind:"oauth_client",clientId,clientSecret,tokenUrl?,scopes?,host?}).',
+    }),
+    credentialKind: Schema.optional(CredentialKind),
+    credentialName: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     status: Schema.Literals(["declined", "cancelled", "timed_out"]).annotate({

@@ -2228,6 +2228,16 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(secretRequests.answer(input)),
           ),
+        [WS_METHODS.credentialsList]: () =>
+          secretRequests.listCredentials().pipe(Effect.map((credentials) => ({ credentials }))),
+        [WS_METHODS.credentialsUpsert]: (input) =>
+          Effect.annotateCurrentSpan({ "credential.kind": input.kind }).pipe(
+            Effect.andThen(secretRequests.upsertCredential(input)),
+          ),
+        [WS_METHODS.credentialsDelete]: (input) =>
+          Effect.annotateCurrentSpan({ "credential.id": input.id }).pipe(
+            Effect.andThen(secretRequests.deleteCredential(input)),
+          ),
         [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),

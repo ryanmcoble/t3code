@@ -14,6 +14,8 @@ import {
   OrchestratorMcpDeleteScheduledTaskInput,
   OrchestratorMcpDeleteScheduledTaskResult,
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpListCredentialsInput,
+  OrchestratorMcpListCredentialsResult,
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
   OrchestratorMcpFailure,
@@ -195,9 +197,23 @@ const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
   .annotate(Tool.Title, "Delete a scheduled task")
   .annotate(Tool.Destructive, true);
 
+const ListCredentialsTool = Tool.make("t3_credentials_list", {
+  description:
+    "List saved keychain credentials (name, kind, host, username, clientId, notes). Never returns passwords, tokens, or client secrets. Call this to see what reusable credentials exist before calling `request_secret`.",
+  parameters: OrchestratorMcpListCredentialsInput,
+  success: OrchestratorMcpListCredentialsResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "List keychain credentials")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Ask the user to enter a secret in a private card and wait. You never see the value. Returns a one-use `secretRef` for a tool that accepts it, or with `delivery: "file"` a private file path to read inside a shell command. Asked how to provide a secret: call this now, do not explain instead.',
+    'Ask the user to enter a secret or pick a saved keychain credential (password, access token, or OAuth client) in a private card and wait. You never see the value. Returns a one-use `secretRef` for a T3 tool, or with `delivery: "file"` an owner-only file path (`format: "raw"` for tokens, `format: "json"` for password or oauth_client objects) to read inside shell commands. Asked how to provide a secret: call this now, do not explain instead.',
   parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,
@@ -357,6 +373,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ScheduleTaskTool,
   ListScheduledTasksTool,
   DeleteScheduledTaskTool,
+  ListCredentialsTool,
   RequestSecretTool,
   CreateThreadsTool,
   ThreadListTool,

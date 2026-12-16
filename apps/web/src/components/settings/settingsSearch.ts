@@ -142,11 +142,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   },
   {
     heading: "Connections",
-    paths: [
-      "/settings/connections",
-      "/settings/access",
-      ...(isSecretsFeatureEnabled ? (["/settings/secrets"] as const) : []),
-    ],
+    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
   },
   {
     heading: null,
@@ -1212,6 +1208,21 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       `pull request routing trusted environments shared credentials permissions read actions source control ${SOURCE_CONTROL_HOST_LABELS}`,
     ],
+  },
+  {
+    id: "credential-keychain",
+    title: "Credential keychain",
+    to: "/settings/secrets",
+    searchTerms: [
+      "keychain credentials passwords tokens api key oauth client id secret reusable harnesses",
+    ],
+  },
+  {
+    id: "credential-keychain-add",
+    title: "Add credential",
+    to: "/settings/secrets",
+    targetId: "credential-keychain",
+    searchTerms: ["new password token oauth client keychain"],
   },
   {
     id: "secret-providers",

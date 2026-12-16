@@ -68,6 +68,7 @@ export * from "./resourceTelemetry.ts";
 export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";
+export * from "./credentialKeychain.ts";
 export * from "./secretReference.ts";
 export * from "./clientRpcPermissions.ts";
 export * from "./projectFolder.ts";

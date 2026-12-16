@@ -2,6 +2,7 @@ import type { SecretProviderConfig, SecretProviderId } from "@t3tools/contracts"
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
+import { isSecretsFeatureEnabled } from "../../env";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentSessionState } from "../../state/session";
@@ -16,6 +17,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import { EnvironmentCredentialKeychain } from "./CredentialKeychainSettings";
 import { SecretProviderDialog } from "./SecretProviderDialog";
 import { classifySecretProvider } from "./SecretProviderDialog.logic";
 import {
@@ -36,29 +38,47 @@ const SECRET_PROVIDER_KINDS: Readonly<
 export function SecretsSettingsPanel() {
   const { scope, environment } = useSettingsScope();
   const connected = environment?.connection.phase === "connected";
+  const projectScoped = scope.kind === "project" || scope.kind === "checkout";
   return (
     <SettingsPageContainer>
-      {connected &&
-      environment.serverConfig !== null &&
-      environment.serverConfig.secretProviderSettings !== true ? (
-        <SettingsSection {...searchableSetting("secret-providers")}>
-          <p className="px-4 py-3 text-sm text-muted-foreground">
-            Update T3 Code on {environment.label} to manage its secret providers.
-          </p>
-        </SettingsSection>
-      ) : connected ? (
-        <EnvironmentSecretProviders
-          key={environment.environmentId}
+      {connected ? (
+        <EnvironmentCredentialKeychain
+          key={`keychain:${environment.environmentId}`}
           environment={environment}
-          projectScoped={scope.kind === "project" || scope.kind === "checkout"}
+          projectScoped={projectScoped}
         />
       ) : (
-        <SettingsSection {...searchableSetting("secret-providers")}>
+        <SettingsSection {...searchableSetting("credential-keychain")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
-            Connect an environment to manage the secret providers its provider variables read from.
+            Connect an environment to manage reusable keychain credentials across all threads and
+            harnesses.
           </p>
         </SettingsSection>
       )}
+      {isSecretsFeatureEnabled ? (
+        connected &&
+        environment.serverConfig !== null &&
+        environment.serverConfig.secretProviderSettings !== true ? (
+          <SettingsSection {...searchableSetting("secret-providers")}>
+            <p className="px-4 py-3 text-sm text-muted-foreground">
+              Update T3 Code on {environment.label} to manage its secret providers.
+            </p>
+          </SettingsSection>
+        ) : connected ? (
+          <EnvironmentSecretProviders
+            key={environment.environmentId}
+            environment={environment}
+            projectScoped={projectScoped}
+          />
+        ) : (
+          <SettingsSection {...searchableSetting("secret-providers")}>
+            <p className="px-4 py-3 text-sm text-muted-foreground">
+              Connect an environment to manage the secret providers its provider variables read
+              from.
+            </p>
+          </SettingsSection>
+        )
+      ) : null}
     </SettingsPageContainer>
   );
 }

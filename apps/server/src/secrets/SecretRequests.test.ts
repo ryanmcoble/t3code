@@ -515,3 +515,76 @@ it.effect("a secret the card promised to keep from the agent is never written to
     }),
   ),
 );
+
+it.effect("answers both ref and file requests using saved keychain credentials", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-keychain-files-" });
+    yield* withService(
+      ({ service, dispatched }) =>
+        Effect.gen(function* () {
+          const passwordCred = yield* service.upsertCredential({
+            kind: "password",
+            name: "Staging Login",
+            host: "https://staging.example.com",
+            username: "dev@example.com",
+            password: "staging-password",
+          });
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: { type: "use_credential", credentialId: passwordCred.id },
+          });
+          assert.isFalse(
+            dispatched.some((command) => JSON.stringify(command).includes("staging-password")),
+          );
+          const meta = yield* service.savedMetadata({ threadId, turnItemId });
+          assert.deepEqual(meta, {
+            format: "json",
+            credentialKind: "password",
+            credentialName: "Staging Login",
+          });
+          const file = yield* service.saveToFile({ threadId, turnItemId });
+          assert.deepEqual(JSON.parse(yield* fs.readFileString(file)), {
+            kind: "password",
+            username: "dev@example.com",
+            password: "staging-password",
+            host: "https://staging.example.com",
+          });
+        }),
+      { delivery: "file", directory },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("saveToKeychainName stores a reusable token credential across requests", () =>
+  withService(
+    ({ service }) =>
+      Effect.gen(function* () {
+        yield* service.answer({
+          threadId,
+          turnItemId,
+          answer: {
+            type: "save",
+            secret: "ghp_saved_once",
+            saveToKeychainName: "GitHub Token",
+          },
+        });
+        const list = yield* service.listCredentials();
+        assert.equal(list.length, 1);
+        assert.equal(list[0]?.name, "GitHub Token");
+        assert.equal(list[0]?.kind, "token");
+
+        yield* service.answer({
+          threadId,
+          turnItemId: secondTurnItemId,
+          answer: { type: "use_credential", credentialId: list[0]!.id },
+        });
+        const ref = Option.getOrThrow(
+          yield* service.savedRef({ threadId, turnItemId: secondTurnItemId }),
+        );
+        assert.equal(yield* service.consume({ ref, projectId }), "ghp_saved_once");
+      }),
+    { secondRequest: true },
+  ),
+);

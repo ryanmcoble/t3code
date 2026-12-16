@@ -23,6 +23,8 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
+  type OrchestratorMcpListCredentialsInput,
+  type OrchestratorMcpListCredentialsResult,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
@@ -189,6 +191,11 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpRequestSecretInput,
   ) => Effect.Effect<OrchestratorMcpRequestSecretResult, OrchestratorMcpFailure>;
+  /** Lists saved keychain credential metadata only (never secret values). */
+  readonly listCredentials: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpListCredentialsInput,
+  ) => Effect.Effect<OrchestratorMcpListCredentialsResult, OrchestratorMcpFailure>;
   readonly listThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadListInput,
@@ -2091,11 +2098,22 @@ const make = Effect.gen(function* () {
       yield* Effect.annotateCurrentSpan({ "secret_request.status": status });
       yield* Metrics.increment(Metrics.secretRequestsTotal, { status });
       if (status !== "saved") return { status };
+      const metadata = yield* secretRequests.savedMetadata({ threadId, turnItemId });
       if (input.delivery === "file") {
         const file = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-        return { status, file };
+        return {
+          status,
+          file,
+          ...(metadata.format !== undefined ? { format: metadata.format } : {}),
+          ...(metadata.credentialKind !== undefined
+            ? { credentialKind: metadata.credentialKind }
+            : {}),
+          ...(metadata.credentialName !== undefined
+            ? { credentialName: metadata.credentialName }
+            : {}),
+        };
       }
       const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
       if (Option.isNone(secretRef)) {
@@ -2104,7 +2122,32 @@ const make = Effect.gen(function* () {
           "The user saved the secret, but it could not be read. Ask again with a new clientRequestId.",
         );
       }
-      return { status, secretRef: secretRef.value };
+      return {
+        status,
+        secretRef: secretRef.value,
+        ...(metadata.credentialKind !== undefined
+          ? { credentialKind: metadata.credentialKind }
+          : {}),
+        ...(metadata.credentialName !== undefined
+          ? { credentialName: metadata.credentialName }
+          : {}),
+      };
+    }),
+
+    listCredentials: Effect.fn("OrchestratorMcpService.listCredentials")(function* (scope, input) {
+      yield* loadCaller(scope);
+      const credentials = yield* secretRequests
+        .listCredentials()
+        .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
+      const needle = input.query?.trim().toLowerCase();
+      const filtered = credentials.filter((entry) => {
+        if (input.kind !== undefined && entry.kind !== input.kind) return false;
+        if (needle === undefined || needle.length === 0) return true;
+        return [entry.name, entry.host, entry.username, entry.clientId, entry.notes].some(
+          (field) => field !== null && field.toLowerCase().includes(needle),
+        );
+      });
+      return { credentials: filtered };
     }),
 
     capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {

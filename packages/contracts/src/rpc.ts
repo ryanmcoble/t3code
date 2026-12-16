@@ -1,4 +1,12 @@
 import {
+  CredentialDeleteInput,
+  CredentialDeleteResult,
+  CredentialKeychainError,
+  CredentialListResult,
+  CredentialSummary,
+  CredentialUpsertInput,
+} from "./credentialKeychain.ts";
+import {
   ContainerSnapshot,
   ContainerLogsInput,
   ContainerLogsResult,
@@ -664,6 +672,9 @@ export const WS_METHODS = {
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
+  credentialsList: "credentials.list",
+  credentialsUpsert: "credentials.upsert",
+  credentialsDelete: "credentials.delete",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -2292,6 +2303,24 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsCredentialsListRpc = Rpc.make(WS_METHODS.credentialsList, {
+  payload: Schema.Struct({}),
+  success: CredentialListResult,
+  error: Schema.Union([CredentialKeychainError, EnvironmentAuthorizationError]),
+});
+
+const WsCredentialsUpsertRpc = Rpc.make(WS_METHODS.credentialsUpsert, {
+  payload: CredentialUpsertInput,
+  success: CredentialSummary,
+  error: Schema.Union([CredentialKeychainError, EnvironmentAuthorizationError]),
+});
+
+const WsCredentialsDeleteRpc = Rpc.make(WS_METHODS.credentialsDelete, {
+  payload: CredentialDeleteInput,
+  success: CredentialDeleteResult,
+  error: Schema.Union([CredentialKeychainError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -2422,6 +2451,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksRunNowRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
   WsSecretsAnswerRequestRpc,
+  WsCredentialsListRpc,
+  WsCredentialsUpsertRpc,
+  WsCredentialsDeleteRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,
