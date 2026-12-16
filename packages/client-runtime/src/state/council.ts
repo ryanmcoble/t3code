@@ -24,6 +24,7 @@ export interface CouncilPeerReply {
 
 export interface CouncilRow {
   readonly lead?: string;
+  readonly leadModelSelection?: ModelSelection;
   readonly comparison?: boolean;
   readonly peer?: CouncilPeerReply;
   readonly peers?: ReadonlyArray<CouncilPeerReply>;
@@ -38,14 +39,14 @@ export function councilRows(
     : [peersInput];
   const rows = new Map<string, CouncilRow>();
   const lastAssistant = new Map<RunId, string>();
-  const leadModels = new Map(lead.runs.map((run) => [run.id, run.modelSelection.model]));
+  const leadModels = new Map(lead.runs.map((run) => [run.id, run.modelSelection]));
 
   for (const { item } of lead.visibleTurnItems) {
     if (item.type !== "assistant_message" || !item.runId) continue;
-    const model = leadModels.get(item.runId);
-    if (model) {
+    const selection = leadModels.get(item.runId);
+    if (selection) {
       lastAssistant.set(item.runId, item.messageId);
-      rows.set(item.messageId, { lead: model });
+      rows.set(item.messageId, { lead: selection.model, leadModelSelection: selection });
     }
   }
 

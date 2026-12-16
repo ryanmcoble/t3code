@@ -1,4 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatModelSelectionOptions } from "@t3tools/shared/council";
+import { ProviderIcon } from "../../components/ProviderIcon";
+import { threadListEnvironmentsAtom } from "../../state/server";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -1335,6 +1338,29 @@ function RunFoldButton({
   );
 }
 
+function councilPeerStatusPresentation(status: string): {
+  readonly label: string;
+  readonly className: string;
+} {
+  switch (status) {
+    case "running":
+      return { label: "Generating…", className: "text-adaptive-sky-600-400" };
+    case "preparing":
+    case "starting":
+      return { label: "Starting…", className: "text-adaptive-sky-600-400" };
+    case "queued":
+      return { label: "Queued", className: "text-foreground-muted" };
+    case "waiting":
+      return { label: "Needs input", className: "text-warning-foreground" };
+    case "completed":
+      return { label: "Done", className: "text-adaptive-emerald-700-300" };
+    case "failed":
+      return { label: "Failed", className: "text-danger-foreground" };
+    default:
+      return { label: "Stopped", className: "text-foreground-muted" };
+  }
+}
+
 function CouncilMessage(props: {
   readonly threadRef: ScopedThreadRef;
   readonly messageId: string;
@@ -1349,51 +1375,120 @@ function CouncilMessage(props: {
   const row = useAtomValue(environmentThreadDetails.councilRowsAtom(threadRef))?.get(
     props.messageId,
   );
+  const providers =
+    useAtomValue(threadListEnvironmentsAtom).providersByEnvironmentId.get(
+      threadRef.environmentId,
+    ) ?? [];
   const start = useAtomCommand(threadEnvironment.startTurn, "compare replies");
   const [sending, setSending] = useState(false);
+  const [expandedPeerId, setExpandedPeerId] = useState<string | null>(null);
   if (!row) return children;
-  const peer = row.peer;
-  const compare = peer?.compare;
+  const peers = row.peers && row.peers.length > 0 ? row.peers : row.peer ? [row.peer] : [];
+  const compare = peers.find((entry) => entry.compare !== null)?.compare ?? null;
+  const providerFor = (instanceId: string | undefined) =>
+    instanceId ? providers.find((candidate) => candidate.instanceId === instanceId) : undefined;
+  const leadProvider = providerFor(row.leadModelSelection?.instanceId);
   return (
     <>
       {row.lead ? (
-        <Text className="px-1 pb-1 text-xs text-foreground-muted">{row.lead} · Lead</Text>
+        <View className="flex-row items-center gap-1.5 px-1 pb-1">
+          {leadProvider ? (
+            <ProviderIcon iconUrl={leadProvider.iconUrl} provider={leadProvider.driver} size={14} />
+          ) : null}
+          <Text className="text-xs text-foreground-muted">{row.lead} · Lead</Text>
+        </View>
       ) : null}
       {row.comparison ? (
         <Text className="px-1 py-2 text-xs text-foreground-muted">Cross-check · One round</Text>
       ) : (
         children
       )}
-      {peer ? (
-        <View className="mb-4 gap-1 px-1">
-          <Text className="text-xs text-foreground-muted">{peer.model} · Peer</Text>
-          <MarkdownImageAvailableWidthContext value={props.contentWidth}>
-            <AssistantMarkdownContent
-              markdown={peer.text}
-              environmentId={threadRef.environmentId}
-              markdownStyles={props.markdownStyles}
-              linkHandlers={props.linkHandlers}
-              renderImage={props.renderImage}
-            />
-          </MarkdownImageAvailableWidthContext>
-          {compare && props.canCompare ? (
-            <View className="self-start">
-              <Button
-                label={sending ? "Comparing…" : "Compare replies"}
-                tone="secondary"
-                disabled={sending}
-                onPress={async () => {
-                  if (sending) return;
-                  setSending(true);
-                  const result = await start({
-                    environmentId: threadRef.environmentId,
-                    input: { ...compare, creationSource: "mobile" },
-                  });
-                  if (result._tag !== "Success") setSending(false);
-                }}
-              />
-            </View>
-          ) : null}
+      {peers.length > 0 ? (
+        <View className="mb-3 mt-2 overflow-hidden rounded-xl border border-border bg-card">
+          {peers.map((peer, index) => {
+            const expanded = expandedPeerId === peer.peerThreadId;
+            const peerProvider = providerFor(peer.modelSelection.instanceId);
+            const opts = formatModelSelectionOptions(peer.modelSelection);
+            const peerLabel = peers.length > 1 ? `Peer ${index + 1}` : "Peer";
+            const status = councilPeerStatusPresentation(peer.status);
+            return (
+              <View
+                key={peer.peerThreadId}
+                className={index > 0 ? "border-t border-border" : undefined}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded }}
+                  className="flex-row items-center gap-2 px-3 py-2.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                  onPress={() =>
+                    setExpandedPeerId((current) =>
+                      current === peer.peerThreadId ? null : peer.peerThreadId,
+                    )
+                  }
+                >
+                  {peerProvider ? (
+                    <ProviderIcon
+                      iconUrl={peerProvider.iconUrl}
+                      provider={peerProvider.driver}
+                      size={16}
+                    />
+                  ) : null}
+                  <Text
+                    className="min-w-0 flex-1 text-xs font-t3-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {peer.model}
+                    {opts ? ` (${opts})` : ""}
+                    <Text className="font-t3-regular text-foreground-muted"> · {peerLabel}</Text>
+                  </Text>
+                  <Text className={cn("text-xs font-t3-semibold", status.className)}>
+                    {status.label}
+                  </Text>
+                  <SymbolView
+                    name="chevron.right"
+                    size={10}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                    style={{ transform: [{ rotate: expanded ? "90deg" : "0deg" }] }}
+                  />
+                </Pressable>
+                {expanded ? (
+                  <View className="border-t border-border px-3 py-2.5">
+                    <MarkdownImageAvailableWidthContext
+                      value={Math.max(160, props.contentWidth - 28)}
+                    >
+                      <AssistantMarkdownContent
+                        markdown={peer.text}
+                        environmentId={threadRef.environmentId}
+                        markdownStyles={props.markdownStyles}
+                        linkHandlers={props.linkHandlers}
+                        renderImage={props.renderImage}
+                      />
+                    </MarkdownImageAvailableWidthContext>
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+      {compare && props.canCompare ? (
+        <View className="mb-3 self-start px-1">
+          <Button
+            label={sending ? "Comparing…" : "Compare replies"}
+            tone="secondary"
+            disabled={sending}
+            onPress={async () => {
+              if (sending) return;
+              setSending(true);
+              const result = await start({
+                environmentId: threadRef.environmentId,
+                input: { ...compare, creationSource: "mobile" },
+              });
+              if (result._tag !== "Success") setSending(false);
+            }}
+          />
         </View>
       ) : null}
     </>
