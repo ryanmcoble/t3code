@@ -44,14 +44,33 @@ describe("threadFolders", () => {
       threads: activeThreads,
       allThreadsAcrossSections: allThreads,
     });
-    // Work stays in Active (with Auth), Billing moved fully to Settled so it leaves Active,
-    // and Scratch Folder (empty everywhere) stays visible in Active.
+    // Work stays in Active with BOTH Auth and Billing (even though Billing's only thread settled),
+    // and Scratch Folder (empty everywhere) also stays visible in Active.
     expect(activeLayout.roots.map((node) => node.folder.id)).toEqual([fid("empty"), fid("work")]);
     const workActive = activeLayout.roots.find((node) => node.folder.id === fid("work"))!;
-    expect(workActive.children.map((node) => node.folder.id)).toEqual([fid("auth")]);
+    expect(workActive.children.map((node) => node.folder.id)).toEqual([
+      fid("auth"),
+      fid("billing"),
+    ]);
+    const billingActive = workActive.children.find((node) => node.folder.id === fid("billing"))!;
+    expect(billingActive.totalCount).toBe(0);
+    expect(billingActive.allThreads).toEqual([]);
     expect(workActive.totalCount).toBe(1);
     expect(workActive.allThreads.map((t) => t.id)).toEqual(["t-active-1"]);
     expect(activeLayout.ungrouped.map((t) => t.id)).toEqual(["t-ungrouped"]);
+
+    // Opting out of empty folders in Active (e.g., while searching) omits empty folders/subfolders.
+    const filteredActiveLayout = buildSectionFolderLayout({
+      section: "active",
+      folders,
+      threads: activeThreads,
+      allThreadsAcrossSections: allThreads,
+      includeEmptyInActive: false,
+    });
+    expect(filteredActiveLayout.roots.map((node) => node.folder.id)).toEqual([fid("work")]);
+    expect(filteredActiveLayout.roots[0]?.children.map((node) => node.folder.id)).toEqual([
+      fid("auth"),
+    ]);
 
     const settledLayout = buildSectionFolderLayout({
       section: "settled",

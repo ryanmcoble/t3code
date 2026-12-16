@@ -3797,6 +3797,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               folders: threadFolders,
                               threads: activeThreads,
                               allThreadsAcrossSections: allSectionThreads,
+                              includeEmptyInActive: !isSearchingThreads,
                             })
                           : null;
                       const workingFolderLayout =

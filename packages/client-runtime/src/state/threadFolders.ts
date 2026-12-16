@@ -115,7 +115,9 @@ export function folderPathOptions(
 
 /**
  * Builds the nested folder tree and ungrouped list for one sidebar section.
- * Non-active shelves keep only folders with members in that shelf; Active also keeps empty folders.
+ * Non-active shelves keep only folders with members in that shelf; Active keeps all configured
+ * folders and subfolders (even when their threads are currently in Settled, Working, Snoozed, or
+ * Pinned) unless `includeEmptyInActive` is `false`.
  */
 export function buildSectionFolderLayout<T extends ThreadWithFolder>(input: {
   readonly section: ThreadFolderSection;
@@ -153,20 +155,6 @@ export function buildSectionFolderLayout<T extends ThreadWithFolder>(input: {
     }
   }
 
-  // Track which folders have ANY thread anywhere (so empty folders show in Active, while folders
-  // whose threads have all settled/snoozed/pinned don't leave ghost shells behind in Active).
-  const populatedAnywhere = new Set<ThreadFolderId>();
-  if (input.section === "active" && input.includeEmptyInActive !== false) {
-    const allThreads = input.allThreadsAcrossSections ?? input.threads;
-    for (const thread of allThreads) {
-      let cursor = thread.folderId ?? null;
-      while (cursor !== null && folderById.has(cursor) && !populatedAnywhere.has(cursor)) {
-        populatedAnywhere.add(cursor);
-        cursor = folderById.get(cursor)?.parentId ?? null;
-      }
-    }
-  }
-
   const keepEmpty = input.section === "active" && input.includeEmptyInActive !== false;
 
   const buildNode = (
@@ -186,13 +174,8 @@ export function buildSectionFolderLayout<T extends ThreadWithFolder>(input: {
     for (const child of children) {
       allThreads.push(...child.allThreads);
     }
-    if (allThreads.length === 0) {
-      if (!keepEmpty) return null;
-      // Keep an empty folder in Active only if neither it nor its descendants hold threads
-      // in another section (e.g. Settled/Snoozed/Pinned), or it has an empty child folder kept.
-      if (populatedAnywhere.has(folder.id) && children.length === 0) {
-        return null;
-      }
+    if (allThreads.length === 0 && !keepEmpty) {
+      return null;
     }
     return {
       folder,
