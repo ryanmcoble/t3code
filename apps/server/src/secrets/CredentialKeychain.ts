@@ -121,6 +121,55 @@ const formatPayloadForDelivery = (
   };
 };
 
+export const formatCredentialInputForDelivery = (
+  input: CredentialUpsertInput,
+): {
+  readonly value: string;
+  readonly format: CredentialDeliveryFormat;
+  readonly credentialKind: CredentialKind;
+  readonly credentialName: string;
+} | null => {
+  const credentialName = input.name.trim();
+  const host = normalizeNullable(input.host);
+  if (input.kind === "token") {
+    const token = normalizeOptionalSecret(input.token);
+    if (token === undefined) return null;
+    return { value: token, format: "raw", credentialKind: "token", credentialName };
+  }
+  if (input.kind === "password") {
+    const password = normalizeOptionalSecret(input.password);
+    if (password === undefined) return null;
+    return {
+      value: JSON.stringify({
+        kind: "password",
+        username: input.username.trim(),
+        password,
+        ...(host !== null ? { host } : {}),
+      }),
+      format: "json",
+      credentialKind: "password",
+      credentialName,
+    };
+  }
+  const clientSecret = normalizeOptionalSecret(input.clientSecret);
+  if (clientSecret === undefined) return null;
+  const tokenUrl = normalizeNullable(input.tokenUrl);
+  const scopes = normalizeNullable(input.scopes);
+  return {
+    value: JSON.stringify({
+      kind: "oauth_client",
+      clientId: input.clientId.trim(),
+      clientSecret,
+      ...(tokenUrl !== null ? { tokenUrl } : {}),
+      ...(scopes !== null ? { scopes } : {}),
+      ...(host !== null ? { host } : {}),
+    }),
+    format: "json",
+    credentialKind: "oauth_client",
+    credentialName,
+  };
+};
+
 export const makeCredentialKeychain = Effect.fn("CredentialKeychain.make")(function* (
   store: ServerSecretStore.ServerSecretStore["Service"],
 ): Effect.fn.Return<CredentialKeychainApi> {

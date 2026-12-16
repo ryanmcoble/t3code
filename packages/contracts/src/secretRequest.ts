@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
-import { CredentialId } from "./credentialKeychain.ts";
+import { CredentialId, CredentialUpsertInput } from "./credentialKeychain.ts";
 
 /** Server stores the value under a one-use SecretRef; the thread learns only status. */
 export const SecretRequestAnswerInput = Schema.Struct({
@@ -13,6 +13,11 @@ export const SecretRequestAnswerInput = Schema.Struct({
       secret: TrimmedNonEmptyString,
       remember: Schema.optionalKey(Schema.Boolean),
       saveToKeychainName: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    Schema.Struct({
+      type: Schema.Literal("save_credential"),
+      credential: CredentialUpsertInput,
+      saveToKeychain: Schema.optionalKey(Schema.Boolean),
     }),
     Schema.Struct({
       type: Schema.Literal("use_credential"),
@@ -31,6 +36,7 @@ const SECRET_REQUEST_FAILURE_MESSAGES = {
   already_answered: "This secret request was already answered.",
   agent_stopped: "The agent that asked has stopped, so this secret can't be used.",
   credential_not_found: "That keychain credential no longer exists.",
+  missing_secret: "Enter a secret value before saving.",
   reusable_unavailable: "No saved credential matches this request for this project and provider.",
   reusable_file_delivery: "Reusable credentials are only available for private tool delivery.",
   store_failed: "Could not store the secret.",

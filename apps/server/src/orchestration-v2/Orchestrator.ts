@@ -8917,6 +8917,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             reason: command.reason,
             ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
             ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
+            ...(command.credentialKind === undefined
+              ? {}
+              : { credentialKind: command.credentialKind }),
+            ...(command.credentialId === undefined ? {} : { credentialId: command.credentialId }),
+            ...(command.host === undefined ? {} : { host: command.host }),
             secretStatus: command.secretStatus,
           };
       yield* emit(

@@ -4,6 +4,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   CredentialDeliveryFormat,
+  CredentialId,
   CredentialKind,
   CredentialSummary,
 } from "./credentialKeychain.ts";
@@ -754,6 +755,17 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
     description: "What it is for and where to get it (or which saved keychain credential to pick).",
   }),
   placeholder: Schema.optional(TrimmedNonEmptyString),
+  credentialKind: Schema.optional(CredentialKind).annotate({
+    description:
+      'Optional credential shape to present inline on the card: "token" (access token / API key, default), "password" (email/username + password), or "oauth_client" (client ID + client secret).',
+  }),
+  credentialId: Schema.optional(CredentialId).annotate({
+    description:
+      "Optional saved keychain credential ID from `t3_credentials_list` to pre-select on the card.",
+  }),
+  host: Schema.optional(TrimmedNonEmptyString).annotate({
+    description: "Optional service URL or hostname hint shown when saving to the keychain.",
+  }),
   delivery: Schema.optional(Schema.Literals(["secretRef", "file"])).annotate({
     description:
       'secretRef (default) for a T3 tool. file for a shell CLI: read the path in your command, e.g. TOKEN="$(cat <file>)" wrangler whoami. Structured keychain credentials (password, oauth_client) are written as JSON.',

@@ -588,3 +588,85 @@ it.effect("saveToKeychainName stores a reusable token credential across requests
     { secondRequest: true },
   ),
 );
+
+it.effect(
+  "inline save_credential delivers structured password or oauth_client and optionally saves to keychain",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-inline-cred-" });
+      yield* withService(
+        ({ service, dispatched }) =>
+          Effect.gen(function* () {
+            yield* service.answer({
+              threadId,
+              turnItemId,
+              answer: {
+                type: "save_credential",
+                saveToKeychain: true,
+                credential: {
+                  kind: "oauth_client",
+                  name: "Linear OAuth",
+                  clientId: "lin_client_123",
+                  clientSecret: "lin_secret_xyz",
+                  tokenUrl: "https://api.linear.app/oauth/token",
+                },
+              },
+            });
+            assert.isFalse(
+              dispatched.some((command) => JSON.stringify(command).includes("lin_secret_xyz")),
+            );
+            const meta = yield* service.savedMetadata({ threadId, turnItemId });
+            assert.deepEqual(meta, {
+              format: "json",
+              credentialKind: "oauth_client",
+              credentialName: "Linear OAuth",
+            });
+            const file = yield* service.saveToFile({ threadId, turnItemId });
+            assert.deepEqual(JSON.parse(yield* fs.readFileString(file)), {
+              kind: "oauth_client",
+              clientId: "lin_client_123",
+              clientSecret: "lin_secret_xyz",
+              tokenUrl: "https://api.linear.app/oauth/token",
+            });
+
+            const saved = yield* service.listCredentials();
+            assert.equal(saved.length, 1);
+            assert.equal(saved[0]?.name, "Linear OAuth");
+            assert.equal(saved[0]?.kind, "oauth_client");
+            assert.equal(saved[0]?.clientId, "lin_client_123");
+          }),
+        { delivery: "file", directory },
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "inline save_credential with saveToKeychain false delivers once without persisting to keychain",
+  () =>
+    withService(({ service }) =>
+      Effect.gen(function* () {
+        yield* service.answer({
+          threadId,
+          turnItemId,
+          answer: {
+            type: "save_credential",
+            saveToKeychain: false,
+            credential: {
+              kind: "password",
+              name: "One-time login",
+              username: "temp@example.com",
+              password: "temp-password",
+            },
+          },
+        });
+        const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+        assert.deepEqual(JSON.parse(yield* service.consume({ ref, projectId })), {
+          kind: "password",
+          username: "temp@example.com",
+          password: "temp-password",
+        });
+        assert.deepEqual(yield* service.listCredentials(), []);
+      }),
+    ),
+);

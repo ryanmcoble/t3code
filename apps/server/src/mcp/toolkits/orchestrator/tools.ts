@@ -213,7 +213,7 @@ const ListCredentialsTool = Tool.make("t3_credentials_list", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Ask the user to enter a secret or pick a saved keychain credential (password, access token, or OAuth client) in a private card and wait. You never see the value. Returns a one-use `secretRef` for a T3 tool, or with `delivery: "file"` an owner-only file path (`format: "raw"` for tokens, `format: "json"` for password or oauth_client objects) to read inside shell commands. Asked how to provide a secret: call this now, do not explain instead.',
+    'Ask the user in a private card to enter a credential or pick one from the keychain and wait. Pass `credentialKind` ("token", "password", or "oauth_client") so the inline card shows the exact matching fields (and optional `credentialId` from `t3_credentials_list` or `host`). You never see the value. Returns a one-use `secretRef` for a T3 tool, or with `delivery: "file"` an owner-only file path (`format: "raw"` for tokens, `format: "json"` for password or oauth_client objects) to read inside shell commands. Asked how to provide a secret: call this now, do not explain instead.',
   parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,

@@ -43,6 +43,7 @@ import {
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
+import { CredentialId, CredentialKind } from "./credentialKeychain.ts";
 import { ThreadFolderId } from "./threadFolder.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import {
@@ -1574,6 +1575,9 @@ const OrchestrationV2SecretRequestFields = {
   reason: Schema.String,
   placeholder: Schema.optional(Schema.String),
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
+  credentialKind: Schema.optional(CredentialKind),
+  credentialId: Schema.optional(CredentialId),
+  host: Schema.optional(TrimmedNonEmptyString),
   secretStatus: OrchestrationV2SecretRequestStatus,
 } as const;
 
@@ -3567,6 +3571,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
     reason: Schema.String,
     placeholder: Schema.optional(Schema.String),
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
+    credentialKind: Schema.optional(CredentialKind),
+    credentialId: Schema.optional(CredentialId),
+    host: Schema.optional(TrimmedNonEmptyString),
     secretStatus: OrchestrationV2SecretRequestStatus,
   }),
   /**

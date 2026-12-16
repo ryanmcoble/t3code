@@ -34,7 +34,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { makeCredentialKeychain } from "./CredentialKeychain.ts";
+import { formatCredentialInputForDelivery, makeCredentialKeychain } from "./CredentialKeychain.ts";
 
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
@@ -172,6 +172,17 @@ const make = Effect.gen(function* () {
       if (input.answer.type === "save") {
         value = input.answer.secret;
         metadata = { format: "raw" };
+      } else if (input.answer.type === "save_credential") {
+        const formatted = formatCredentialInputForDelivery(input.answer.credential);
+        if (formatted === null) {
+          return yield* new SecretRequestError({ reason: "missing_secret" });
+        }
+        value = formatted.value;
+        metadata = {
+          format: formatted.format,
+          credentialKind: formatted.credentialKind,
+          credentialName: formatted.credentialName,
+        };
       } else if (input.answer.type === "use_credential") {
         const resolved = yield* keychain
           .resolveForDelivery(input.answer.credentialId)
@@ -235,6 +246,9 @@ const make = Effect.gen(function* () {
           reason: item.reason,
           ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
           ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
+          ...(item.credentialKind === undefined ? {} : { credentialKind: item.credentialKind }),
+          ...(item.credentialId === undefined ? {} : { credentialId: item.credentialId }),
+          ...(item.host === undefined ? {} : { host: item.host }),
           secretStatus,
         })
         .pipe(
@@ -266,32 +280,42 @@ const make = Effect.gen(function* () {
           .set(reusable, new TextEncoder().encode(value))
           .pipe(Effect.mapError(storeFailure));
       }
-      if (input.answer.type === "save" && input.answer.saveToKeychainName !== undefined) {
-        const baseName = input.answer.saveToKeychainName.trim();
-        if (baseName.length > 0) {
-          const existingEntries = yield* keychain.list().pipe(Effect.orElseSucceed(() => []));
-          const takenNames = new Set(existingEntries.map((entry) => entry.name.toLowerCase()));
-          let candidateName = baseName;
-          let suffix = 2;
-          while (takenNames.has(candidateName.toLowerCase())) {
-            candidateName = `${baseName} (${suffix})`;
-            suffix += 1;
-          }
-          yield* keychain
-            .upsert({
-              kind: "token",
-              name: candidateName,
-              token: value,
-              notes: item.reason,
-            })
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("Could not save secret request answer to keychain", {
-                  reason: error.reason,
-                }),
-              ),
-            );
+      const saveKeychainEntry = Effect.fn("SecretRequests.saveKeychainEntry")(function* (
+        entryInput: CredentialUpsertInput,
+      ) {
+        const baseName = entryInput.name.trim();
+        if (baseName.length === 0) return;
+        const existingEntries = yield* keychain.list().pipe(Effect.orElseSucceed(() => []));
+        const takenNames = new Set(existingEntries.map((entry) => entry.name.toLowerCase()));
+        let candidateName = baseName;
+        let suffix = 2;
+        while (takenNames.has(candidateName.toLowerCase())) {
+          candidateName = `${baseName} (${suffix})`;
+          suffix += 1;
         }
+        yield* keychain
+          .upsert({
+            ...entryInput,
+            name: candidateName,
+            notes: entryInput.notes ?? item.reason,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not save secret request answer to keychain", {
+                reason: error.reason,
+              }),
+            ),
+          );
+      });
+      if (input.answer.type === "save" && input.answer.saveToKeychainName !== undefined) {
+        yield* saveKeychainEntry({
+          kind: "token",
+          name: input.answer.saveToKeychainName,
+          token: value,
+          ...(item.host === undefined ? {} : { host: item.host }),
+        });
+      } else if (input.answer.type === "save_credential" && input.answer.saveToKeychain === true) {
+        yield* saveKeychainEntry(input.answer.credential);
       }
     },
     (effect) => effect.pipe(answerLock.withPermits(1)),

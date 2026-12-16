@@ -2020,6 +2020,9 @@ const make = Effect.gen(function* () {
             reason: input.reason,
             ...(input.placeholder === undefined ? {} : { placeholder: input.placeholder }),
             ...(input.delivery === "file" ? { delivery: "file" as const } : {}),
+            ...(input.credentialKind === undefined ? {} : { credentialKind: input.credentialKind }),
+            ...(input.credentialId === undefined ? {} : { credentialId: input.credentialId }),
+            ...(input.host === undefined ? {} : { host: input.host }),
             secretStatus,
           })
           .pipe(

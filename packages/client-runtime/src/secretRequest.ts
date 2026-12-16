@@ -66,12 +66,44 @@ export function secretRequestAnswerInput(
   item: Pick<SecretRequestItem, "id" | "threadId">,
   answer: SecretRequestAnswerInput["answer"],
 ): SecretRequestAnswerInput | null {
-  if (answer.type !== "save") {
-    return { threadId: item.threadId, turnItemId: item.id, answer };
+  if (answer.type === "save") {
+    const secret = answer.secret.trim();
+    if (secret.length === 0) return null;
+    return { threadId: item.threadId, turnItemId: item.id, answer: { ...answer, secret } };
   }
-  const secret = answer.secret.trim();
-  if (secret.length === 0) return null;
-  return { threadId: item.threadId, turnItemId: item.id, answer: { ...answer, secret } };
+  if (answer.type === "save_credential") {
+    const cred = answer.credential;
+    const name = cred.name.trim();
+    if (name.length === 0) return null;
+    if (cred.kind === "token") {
+      const token = cred.token?.trim() ?? "";
+      if (token.length === 0) return null;
+      return {
+        threadId: item.threadId,
+        turnItemId: item.id,
+        answer: { ...answer, credential: { ...cred, name, token } },
+      };
+    }
+    if (cred.kind === "password") {
+      const username = cred.username.trim();
+      const password = cred.password?.trim() ?? "";
+      if (username.length === 0 || password.length === 0) return null;
+      return {
+        threadId: item.threadId,
+        turnItemId: item.id,
+        answer: { ...answer, credential: { ...cred, name, username, password } },
+      };
+    }
+    const clientId = cred.clientId.trim();
+    const clientSecret = cred.clientSecret?.trim() ?? "";
+    if (clientId.length === 0 || clientSecret.length === 0) return null;
+    return {
+      threadId: item.threadId,
+      turnItemId: item.id,
+      answer: { ...answer, credential: { ...cred, name, clientId, clientSecret } },
+    };
+  }
+  return { threadId: item.threadId, turnItemId: item.id, answer };
 }
 
 const USER_FACING_FAILURE_TAGS = new Set(["SecretRequestError", "EnvironmentAuthorizationError"]);
