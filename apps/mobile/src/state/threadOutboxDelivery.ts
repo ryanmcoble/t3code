@@ -1052,6 +1052,7 @@ export function createThreadOutboxDelivery(): {
         workspaceMode: workspace.workspaceMode,
         branch: workspace.branch,
         worktreePath: workspace.worktreePath,
+        ...(creation.folderId !== undefined ? { folderId: creation.folderId } : {}),
         startFromOrigin: workspace.startFromOrigin ?? false,
         worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
       }),

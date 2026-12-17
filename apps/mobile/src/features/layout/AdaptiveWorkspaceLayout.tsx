@@ -11,7 +11,12 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type SidebarProjectGroupingMode,
+  type ThreadFolderId,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
 import { NavigationContext, NavigationRouteContext, useNavigation } from "@react-navigation/native";
@@ -614,13 +619,17 @@ function AdaptiveWorkspaceLayoutContent(
     });
   };
 
-  const handleNewThreadInProject = (project: EnvironmentProject) => {
+  const handleNewThreadInProject = (
+    project: EnvironmentProject,
+    options?: { readonly folderId?: ThreadFolderId | null },
+  ) => {
     handleSelectThreadRoute({
       draft: {
         requestId: uuidv4(),
         environmentId: String(project.environmentId),
         projectId: String(project.id),
         title: project.title,
+        ...(options?.folderId ? { folderId: String(options.folderId) } : {}),
       },
     });
   };

@@ -11,7 +11,10 @@ import type {
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
+  ThreadFolder,
+  ThreadFolderId,
 } from "@t3tools/contracts";
+import { mergeEnvironmentThreadFolders } from "@t3tools/client-runtime/state/thread-folders";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -149,6 +152,8 @@ type NewTaskFlowContextValue = {
   readonly startFromOrigin: boolean;
   readonly pullRequestReference: string | undefined;
   readonly draftKey: string | null;
+  readonly selectedFolderId: ThreadFolderId | null;
+  readonly threadFolders: ReadonlyArray<ThreadFolder>;
   readonly prompt: string;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly submitting: boolean;
@@ -210,6 +215,7 @@ type NewTaskFlowContextValue = {
   readonly loadBranches: () => void;
   readonly setRuntimeMode: (value: RuntimeMode) => void;
   readonly setInteractionMode: (value: ProviderInteractionMode) => void;
+  readonly setFolderId: (folderId: ThreadFolderId | null) => void;
   readonly setSelectedModelOptions: (
     value: ReadonlyArray<ProviderOptionSelection> | undefined,
   ) => void;
@@ -343,6 +349,19 @@ export function NewTaskFlowProvider(
   );
   const syncedProject = findFolderSyncProject(projects, folderSync.data);
   const serverConfigs = useServerConfigs();
+  const threadFolders = (() => {
+    const lists: Array<ReadonlyArray<ThreadFolder>> = [];
+    if (selectedEnvironmentServerConfig?.settings.threadFolders.length) {
+      lists.push(selectedEnvironmentServerConfig.settings.threadFolders);
+    }
+    for (const [envId, config] of serverConfigs) {
+      if (envId === selectedEnvironmentId) continue;
+      if (config.settings.threadFolders.length > 0) {
+        lists.push(config.settings.threadFolders);
+      }
+    }
+    return mergeEnvironmentThreadFolders(lists);
+  })();
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const scratchEnvironments = connectedEnvironments.filter(
     (environment) =>
@@ -787,6 +806,11 @@ export function NewTaskFlowProvider(
       });
     }
   };
+  const setFolderId = (folderId: ThreadFolderId | null) => {
+    if (selectedProjectDraftKey) {
+      updateComposerDraftSettings(selectedProjectDraftKey, { folderId });
+    }
+  };
 
   const buildPendingTaskMessage = (
     metadata: TurnCommandMetadata,
@@ -850,6 +874,7 @@ export function NewTaskFlowProvider(
           currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
         }),
         worktreePath: mode === "worktree" ? null : (workspaceSelection?.worktreePath ?? null),
+        ...(draft.folderId ? { folderId: draft.folderId } : {}),
         ...((workspaceSelection?.startFromOrigin ?? startFromOrigin)
           ? { startFromOrigin: true }
           : {}),
@@ -873,6 +898,8 @@ export function NewTaskFlowProvider(
     resolveWorkspaceSelection,
     startFromOrigin,
     draftKey: selectedProjectDraftKey,
+    selectedFolderId: selectedProjectDraft.folderId ?? null,
+    threadFolders,
     pullRequestReference: selectedProjectDraft.workspaceSelection?.pullRequestReference,
     prompt,
     attachments,
@@ -914,6 +941,7 @@ export function NewTaskFlowProvider(
     loadBranches,
     setRuntimeMode,
     setInteractionMode,
+    setFolderId,
     setSelectedModelOptions,
     setExpandedProvider: (value: string | null) => updateFlow({ expandedProvider: value }),
   } satisfies NewTaskFlowContextValue;

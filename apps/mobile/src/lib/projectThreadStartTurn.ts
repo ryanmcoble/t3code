@@ -8,6 +8,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ThreadFolderId,
 } from "@t3tools/contracts";
 import {
   deriveThreadTitleSeed,
@@ -33,6 +34,7 @@ export interface ProjectThreadStartTurnSpec {
   readonly workspaceMode: "local" | "worktree";
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly folderId?: ThreadFolderId | null;
   readonly startFromOrigin: boolean;
   readonly worktreeBranchName: string;
 }
@@ -67,6 +69,7 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
         interactionMode: spec.interactionMode,
         branch: spec.branch,
         worktreePath: isWorktree ? null : spec.worktreePath,
+        ...(spec.folderId ? { folderId: spec.folderId } : {}),
         createdAt: spec.createdAt,
       },
       ...(isWorktree

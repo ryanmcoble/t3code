@@ -356,6 +356,7 @@ export interface ThreadListV2FolderListItem {
   readonly count: number;
   readonly expanded: boolean;
   readonly aggregateStatus: ThreadListV2FolderAggregateStatus | null;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 }
 
 export interface ThreadListV2PendingListItem {
@@ -445,7 +446,9 @@ export function threadListV2ListItemsAreEqual(
         previous.depth === item.depth &&
         previous.count === item.count &&
         previous.expanded === item.expanded &&
-        previous.aggregateStatus === item.aggregateStatus
+        previous.aggregateStatus === item.aggregateStatus &&
+        previous.threads.length === item.threads.length &&
+        previous.threads.every((thread, index) => thread === item.threads[index])
       );
     case "v2-pending":
       return (
@@ -579,6 +582,7 @@ function appendSectionWithFolders(input: {
       count: node.totalCount,
       expanded,
       aggregateStatus: collapsed ? resolveFolderAggregateStatus(node.allThreads) : null,
+      threads: node.allThreads.map(({ threadItem }) => threadItem.item.thread),
     });
     if (!expanded) return;
     for (const child of node.children) {

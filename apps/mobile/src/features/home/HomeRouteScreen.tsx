@@ -255,13 +255,14 @@ export function HomeRouteScreen() {
           onSelectPendingTask={openPendingTask}
           onDeletePendingTask={confirmDeletePendingTask}
           onNewThreadOnBranch={handleNewThreadOnBranch}
-          onNewThreadInProject={(project) => {
+          onNewThreadInProject={(project, options) => {
             selectThreadRoute({
               draft: {
                 requestId: uuidv4(),
                 environmentId: String(project.environmentId),
                 projectId: String(project.id),
                 title: project.title,
+                ...(options?.folderId ? { folderId: String(options.folderId) } : {}),
               },
             });
           }}

@@ -1,5 +1,6 @@
 import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
 import { ListFilterMenu } from "../workspace/ListFilterMenu";
 import type { HomeHeaderProps } from "./HomeHeader.types";
 
@@ -12,6 +13,7 @@ export function ThreadListFilters(
     | "selectedProjectKey"
     | "onEnvironmentChange"
     | "onProjectChange"
+    | "onCreateFolder"
   > & {
     /** List padding the scroller bleeds through so pills start where row content does. */
     readonly gutter: number;
@@ -85,6 +87,22 @@ export function ThreadListFilters(
           }
         }}
       />
+      {props.onCreateFolder ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="New folder"
+          className="h-8 flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-surface-muted px-3 active:opacity-65"
+          onPress={props.onCreateFolder}
+        >
+          <SymbolView
+            name="folder.badge.plus"
+            size={13}
+            tintColorClassName="accent-foreground-muted"
+            type="monochrome"
+          />
+          <Text className="text-xs font-t3-medium text-foreground">New folder</Text>
+        </Pressable>
+      ) : null}
       {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (
         <Pressable
           accessibilityRole="button"

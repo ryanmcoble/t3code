@@ -62,6 +62,9 @@ import { ThreadListToolbar } from "../home/ThreadListToolbar";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
 import { useFabScroll } from "../home/FabScrollContext";
 import { SidebarFilterButton } from "./sidebar-filter-button";
+import type { ThreadFolder, ThreadFolderId } from "@t3tools/contracts";
+import { ThreadFolderSheet } from "./ThreadFolderSheet";
+import { useThreadFolderActions } from "./useThreadFolderActions";
 import { createSidebarHeaderItems } from "./sidebar-native-header-items";
 import { SidebarNavigationShell } from "./sidebar-navigation-shell";
 import {
@@ -103,7 +106,10 @@ interface ThreadNavigationSidebarProps {
   readonly onOpenSettings: () => void;
   readonly onOpenEnvironmentSettings: () => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
-  readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onNewThreadInProject: (
+    project: EnvironmentProject,
+    options?: { readonly folderId?: ThreadFolderId | null },
+  ) => void;
   readonly onOpenPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
@@ -293,6 +299,40 @@ function ThreadNavigationSidebarPane(
     titleRegenerationEnvironmentIds,
     threadFolders,
   } = listEnvironments;
+  const folderActions = useThreadFolderActions({
+    allThreads: threads,
+    selectedEnvironmentId: options.selectedEnvironmentId,
+  });
+  const handleNewThreadInFolder = (
+    folder: ThreadFolder,
+    folderThreads: ReadonlyArray<EnvironmentThreadShell>,
+  ) => {
+    let targetProject: EnvironmentProject | null = null;
+    let latestUpdatedAt = "";
+    for (const thread of folderThreads) {
+      const candidate = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
+      if (!candidate) continue;
+      const timestamp = thread.updatedAt ?? thread.createdAt;
+      if (targetProject === null || timestamp > latestUpdatedAt) {
+        latestUpdatedAt = timestamp;
+        targetProject = candidate;
+      }
+    }
+    const fallbackProject =
+      targetProject ??
+      (selectedProjectScope
+        ? (projects.find((project) =>
+            selectedProjectScope.projectRefs.some(
+              (ref) => ref.environmentId === project.environmentId && ref.projectId === project.id,
+            ),
+          ) ?? null)
+        : null) ??
+      projects[0] ??
+      null;
+    if (fallbackProject) {
+      props.onNewThreadInProject(fallbackProject, { folderId: folder.id });
+    }
+  };
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
@@ -382,6 +422,11 @@ function ThreadNavigationSidebarPane(
             ],
           },
         ] satisfies MenuAction[])),
+    {
+      id: "folder:create",
+      title: "New folder",
+      image: "folder.badge.plus",
+    } satisfies MenuAction,
   ] satisfies MenuAction[];
   const handleListMenuAction = ({
     nativeEvent,
@@ -389,6 +434,10 @@ function ThreadNavigationSidebarPane(
     readonly nativeEvent: { readonly event: string };
   }) => {
     const event = nativeEvent.event;
+    if (event === "folder:create") {
+      folderActions.openCreateFolder(null);
+      return;
+    }
     if (event === "environment:all") {
       setSelectedEnvironmentId(null);
       return;
@@ -552,8 +601,16 @@ function ThreadNavigationSidebarPane(
             count={item.count}
             expanded={item.expanded}
             aggregateStatus={item.aggregateStatus}
+            threads={item.threads}
             pane="sidebar"
             onToggle={toggleThreadFolder}
+            onNewThreadInFolder={handleNewThreadInFolder}
+            onCreateSubfolder={(parentId) => folderActions.openCreateFolder(parentId)}
+            onEditFolder={folderActions.openEditFolder}
+            onDeleteFolder={folderActions.deleteFolder}
+            onUngroupFolder={folderActions.ungroupFolder}
+            onSettleFolder={folderActions.settleFolder}
+            onUnsettleFolder={folderActions.unsettleFolder}
           />
         );
       case "v2-thread": {
@@ -691,6 +748,7 @@ function ThreadNavigationSidebarPane(
     selectedProjectKey,
     onEnvironmentChange: setSelectedEnvironmentId,
     onProjectChange: setSelectedProjectKey,
+    onCreateFolder: () => folderActions.openCreateFolder(null),
   });
   const nativeHeaderItems = createSidebarHeaderItems({
     filterIcon,
@@ -787,6 +845,15 @@ function ThreadNavigationSidebarPane(
             </GestureDetector>
           </SwipeableScrollGateProvider>
           <ThreadUndoNotice visible={props.visible} />
+          <ThreadFolderSheet
+            open={folderActions.sheetState.open}
+            mode={folderActions.sheetState.mode}
+            folders={folderActions.threadFolders}
+            initialFolder={folderActions.sheetState.initialFolder}
+            initialParentId={folderActions.sheetState.initialParentId}
+            onClose={folderActions.closeSheet}
+            onSave={folderActions.saveFolder}
+          />
         </View>
       </>
     );
@@ -928,6 +995,15 @@ function ThreadNavigationSidebarPane(
         </View>
       )}
       <ThreadUndoNotice visible={props.visible} />
+      <ThreadFolderSheet
+        open={folderActions.sheetState.open}
+        mode={folderActions.sheetState.mode}
+        folders={folderActions.threadFolders}
+        initialFolder={folderActions.sheetState.initialFolder}
+        initialParentId={folderActions.sheetState.initialParentId}
+        onClose={folderActions.closeSheet}
+        onSave={folderActions.saveFolder}
+      />
     </View>
   );
 }

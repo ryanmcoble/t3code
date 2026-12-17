@@ -10,7 +10,12 @@ import {
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type SidebarProjectGroupingMode,
+  type ThreadFolder,
+  type ThreadFolderId,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { use, useEffect, useRef, useState, type ComponentProps } from "react";
 import {
@@ -87,6 +92,8 @@ import { useFabScroll } from "./FabScrollContext";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { PendingDecisions } from "./PendingDecisions";
+import { ThreadFolderSheet } from "../threads/ThreadFolderSheet";
+import { useThreadFolderActions } from "../threads/useThreadFolderActions";
 
 interface HomeScreenProps {
   readonly projects: ReadonlyArray<EnvironmentProject>;
@@ -137,7 +144,10 @@ interface HomeScreenProps {
   readonly onSelectPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
-  readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onNewThreadInProject: (
+    project: EnvironmentProject,
+    options?: { readonly folderId?: ThreadFolderId | null },
+  ) => void;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -449,6 +459,42 @@ export function HomeScreen(props: HomeScreenProps) {
     titleRegenerationEnvironmentIds,
     threadFolders,
   } = listEnvironments;
+  const folderActions = useThreadFolderActions({
+    allThreads: props.threads,
+    selectedEnvironmentId: props.selectedEnvironmentId,
+  });
+  const handleNewThreadInFolder = (
+    folder: ThreadFolder,
+    folderThreads: ReadonlyArray<EnvironmentThreadShell>,
+  ) => {
+    let targetProject: EnvironmentProject | null = null;
+    let latestUpdatedAt = "";
+    for (const thread of folderThreads) {
+      const candidate = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
+      if (!candidate) continue;
+      const timestamp = thread.updatedAt ?? thread.createdAt;
+      if (targetProject === null || timestamp > latestUpdatedAt) {
+        latestUpdatedAt = timestamp;
+        targetProject = candidate;
+      }
+    }
+    const fallbackProject =
+      targetProject ??
+      (v2ScopedProjectGroup
+        ? (props.projects.find((project) =>
+            v2ScopedProjectGroup.projectRefs.some(
+              (ref) => ref.environmentId === project.environmentId && ref.projectId === project.id,
+            ),
+          ) ?? null)
+        : null) ??
+      props.projects[0] ??
+      null;
+    if (fallbackProject) {
+      props.onNewThreadInProject(fallbackProject, { folderId: folder.id });
+    } else {
+      props.onStartNewTask();
+    }
+  };
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
@@ -547,8 +593,16 @@ export function HomeScreen(props: HomeScreenProps) {
           count={item.count}
           expanded={item.expanded}
           aggregateStatus={item.aggregateStatus}
+          threads={item.threads}
           pane={primaryColumn ? "sidebar" : "screen"}
           onToggle={toggleThreadFolder}
+          onNewThreadInFolder={handleNewThreadInFolder}
+          onCreateSubfolder={(parentId) => folderActions.openCreateFolder(parentId)}
+          onEditFolder={folderActions.openEditFolder}
+          onDeleteFolder={folderActions.deleteFolder}
+          onUngroupFolder={folderActions.ungroupFolder}
+          onSettleFolder={folderActions.settleFolder}
+          onUnsettleFolder={folderActions.unsettleFolder}
         />
       );
     }
@@ -753,6 +807,7 @@ export function HomeScreen(props: HomeScreenProps) {
           selectedProjectKey={props.selectedProjectKey}
           onEnvironmentChange={props.onEnvironmentChange}
           onProjectChange={props.onProjectChange}
+          onCreateFolder={() => folderActions.openCreateFolder(null)}
         />
       ) : null}
     </>
@@ -876,6 +931,15 @@ export function HomeScreen(props: HomeScreenProps) {
           </GestureDetector>
         </SwipeableScrollGateProvider>
       </View>
+      <ThreadFolderSheet
+        open={folderActions.sheetState.open}
+        mode={folderActions.sheetState.mode}
+        folders={folderActions.threadFolders}
+        initialFolder={folderActions.sheetState.initialFolder}
+        initialParentId={folderActions.sheetState.initialParentId}
+        onClose={folderActions.closeSheet}
+        onSave={folderActions.saveFolder}
+      />
     </View>
   );
 }

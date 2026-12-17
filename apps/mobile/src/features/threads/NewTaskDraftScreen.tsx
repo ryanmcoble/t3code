@@ -12,7 +12,10 @@ import { useRememberThreadProject } from "./useRememberThreadProject";
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { connectionTone } from "../connection/connectionTone";
 import { AppBar } from "../../components/ui/AppBar";
-import { ThreadId } from "@t3tools/contracts";
+import { Menu } from "../../components/ui/Menu";
+import { folderPathOptions } from "@t3tools/client-runtime/state/thread-folders";
+import { ThreadFolderId, ThreadId } from "@t3tools/contracts";
+import type { MenuAction } from "@react-native-menu/menu";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
@@ -147,6 +150,7 @@ export function NewTaskDraftScreen(props: {
     readonly projectId?: string;
     readonly branch?: string | null;
     readonly worktreePath?: string | null;
+    readonly folderId?: string | null;
     readonly cloning?: boolean;
   };
   readonly draftId?: string;
@@ -421,7 +425,7 @@ export function NewTaskDraftScreen(props: {
         if (appliedInitialProjectKeyRef.current === directProjectKey) {
           return;
         }
-        if (props.initialProjectRef?.branch) {
+        if (props.initialProjectRef?.branch || props.initialProjectRef?.folderId) {
           if (
             selectedProject?.environmentId !== directProject.environmentId ||
             selectedProject.id !== directProject.id
@@ -432,12 +436,19 @@ export function NewTaskDraftScreen(props: {
           if (!flow.draftKey) return;
           // Checkout completed before mount; local mode reuses it while worktree mode would create another.
           updateComposerDraftSettings(flow.draftKey, {
-            workspaceSelection: {
-              mode: "local",
-              branch: props.initialProjectRef.branch,
-              worktreePath: props.initialProjectRef.worktreePath ?? null,
-              startFromOrigin: false,
-            },
+            ...(props.initialProjectRef.branch
+              ? {
+                  workspaceSelection: {
+                    mode: "local",
+                    branch: props.initialProjectRef.branch,
+                    worktreePath: props.initialProjectRef.worktreePath ?? null,
+                    startFromOrigin: false,
+                  },
+                }
+              : {}),
+            ...(props.initialProjectRef.folderId
+              ? { folderId: ThreadFolderId.make(props.initialProjectRef.folderId) }
+              : {}),
           });
         }
         appliedInitialProjectKeyRef.current = directProjectKey;
@@ -718,6 +729,63 @@ export function NewTaskDraftScreen(props: {
       onChooseEnvironment={() => openContextPicker("NewTaskEnvironment")}
     />
   );
+  const folderOptions = folderPathOptions(flow.threadFolders);
+  const activeFolderOption =
+    flow.selectedFolderId !== null
+      ? (folderOptions.find((option) => option.folder.id === flow.selectedFolderId) ?? null)
+      : null;
+  const folderMenuActions: MenuAction[] = [
+    ...folderOptions.map((option): MenuAction => ({
+      id: `folder:set:${option.folder.id}`,
+      title: option.pathLabel,
+      state: flow.selectedFolderId === option.folder.id ? "on" : "off",
+    })),
+    ...(activeFolderOption
+      ? [
+          {
+            id: "folder:clear",
+            title: "Remove from folder",
+            image: "folder.badge.minus",
+          } satisfies MenuAction,
+        ]
+      : []),
+  ];
+  const folderControl =
+    folderOptions.length > 0 ? (
+      <Menu
+        actions={folderMenuActions}
+        onPressAction={({ nativeEvent }) => {
+          if (isComposerInteractionLocked) return;
+          if (nativeEvent.event === "folder:clear") {
+            flow.setFolderId(null);
+          } else if (nativeEvent.event.startsWith("folder:set:")) {
+            flow.setFolderId(ThreadFolderId.make(nativeEvent.event.slice("folder:set:".length)));
+          }
+        }}
+      >
+        <View className="flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-surface-muted px-3 py-1.5">
+          {activeFolderOption?.folder.icon?.kind === "emoji" ? (
+            <Text className="text-xs">{activeFolderOption.folder.icon.emoji}</Text>
+          ) : (
+            <SymbolView
+              name="folder"
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+          )}
+          <Text className="max-w-[180px] text-xs font-t3-medium text-foreground" numberOfLines={1}>
+            {activeFolderOption ? activeFolderOption.pathLabel : "Add to folder"}
+          </Text>
+          <SymbolView
+            name="chevron.down"
+            size={10}
+            tintColorClassName="accent-foreground-muted"
+            type="monochrome"
+          />
+        </View>
+      </Menu>
+    ) : null;
   const shareUnavailableNotice = isIncomingShareUnavailable ? (
     <Text textRole="footnote" className="text-center text-foreground-muted">
       The shared content is no longer in the inbox. You can continue editing this task draft.
@@ -728,7 +796,7 @@ export function NewTaskDraftScreen(props: {
       <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
         What should we work on?
       </Text>
-      <View className="flex-row flex-wrap items-center justify-center gap-x-1">
+      <View className="flex-row flex-wrap items-center justify-center gap-x-1 gap-y-2">
         <ComposerInlineControl
           accessibilityHint="Opens the project picker"
           accessibilityLabel="No project"
@@ -739,6 +807,7 @@ export function NewTaskDraftScreen(props: {
           onPress={chooseProject}
         />
         {environmentControl}
+        {folderControl}
       </View>
       {shareUnavailableNotice}
     </View>
@@ -769,7 +838,10 @@ export function NewTaskDraftScreen(props: {
         </View>
       </View>
 
-      {environmentControl}
+      <View className="flex-row flex-wrap items-center justify-center gap-2">
+        {environmentControl}
+        {folderControl}
+      </View>
       {shareUnavailableNotice}
     </View>
   );

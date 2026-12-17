@@ -49,9 +49,23 @@ export function HomeHeader(props: HomeHeaderProps) {
             ],
           },
         ] satisfies MenuAction[])),
+    ...(props.onCreateFolder
+      ? [
+          {
+            id: "folder:create",
+            title: "New folder",
+            image: "folder.badge.plus",
+          } satisfies MenuAction,
+        ]
+      : []),
   ];
   const handleMenuAction = (event: { nativeEvent: { event: string } }) => {
     const id = event.nativeEvent.event;
+    if (id === "folder:create") {
+      props.onCreateFolder?.();
+      return;
+    }
+
     if (id === "environment:all") {
       props.onEnvironmentChange(null);
       return;

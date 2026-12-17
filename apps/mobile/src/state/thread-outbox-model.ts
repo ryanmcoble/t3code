@@ -15,12 +15,14 @@ import {
   ProjectId,
   ProviderInteractionMode,
   RuntimeMode,
+  ThreadFolderId,
   ThreadId,
   type ModelSelection as ModelSelectionType,
   type ProjectId as ProjectIdType,
   type ProviderInteractionMode as ProviderInteractionModeType,
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
+  type ThreadFolderId as ThreadFolderIdType,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -41,6 +43,7 @@ const QueuedThreadCreationSchema = Schema.Struct({
   workspaceMode: Schema.Literals(["local", "worktree"]),
   branch: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
+  folderId: Schema.optional(Schema.NullOr(ThreadFolderId)),
   startFromOrigin: Schema.optional(Schema.Boolean),
   pullRequestReference: Schema.optional(Schema.String),
 });
@@ -72,6 +75,7 @@ export interface QueuedThreadCreation {
   readonly workspaceMode: "local" | "worktree";
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly folderId?: ThreadFolderIdType | null;
   readonly startFromOrigin?: boolean;
   readonly pullRequestReference?: string;
 }

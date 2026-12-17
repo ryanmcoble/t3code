@@ -316,12 +316,27 @@ export const ThreadListV2FolderRow = memo(function ThreadListV2FolderRow(props: 
   readonly count: number;
   readonly expanded: boolean;
   readonly aggregateStatus: ThreadListV2FolderAggregateStatus | null;
+  readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly pane?: "screen" | "sidebar";
   readonly onToggle: (section: ThreadFolderSection, folderId: ThreadFolderId) => void;
+  readonly onNewThreadInFolder?: (
+    folder: ThreadFolder,
+    threads: ReadonlyArray<EnvironmentThreadShell>,
+  ) => void;
+  readonly onCreateSubfolder?: (parentId: ThreadFolderId) => void;
+  readonly onEditFolder?: (folder: ThreadFolder) => void;
+  readonly onDeleteFolder?: (folder: ThreadFolder) => void;
+  readonly onUngroupFolder?: (
+    folder: ThreadFolder,
+    threads: ReadonlyArray<EnvironmentThreadShell>,
+  ) => void;
+  readonly onSettleFolder?: (threads: ReadonlyArray<EnvironmentThreadShell>) => void;
+  readonly onUnsettleFolder?: (threads: ReadonlyArray<EnvironmentThreadShell>) => void;
 }) {
   const sidebarPane = props.pane === "sidebar";
   const basePaddingLeft = sidebarPane ? 12 : 20;
   const indent = props.depth * 16;
+  const folderThreads = props.threads ?? [];
   const badge: StatusLabel | undefined =
     props.aggregateStatus === null
       ? undefined
@@ -334,14 +349,113 @@ export const ThreadListV2FolderRow = memo(function ThreadListV2FolderRow(props: 
       : sidebarPane
         ? "accent-drawer-foreground-muted"
         : "accent-foreground-muted";
-  return (
+  const mutedIconTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
+
+  const folderMenuActions: MenuAction[] = [
+    ...(props.onNewThreadInFolder
+      ? [
+          {
+            id: "folder:new-thread",
+            title: "New thread in folder",
+            image: "square.and.pencil",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(props.onCreateSubfolder
+      ? [
+          {
+            id: "folder:new-subfolder",
+            title: "New subfolder",
+            image: "folder.badge.plus",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(props.onEditFolder
+      ? [
+          {
+            id: "folder:edit",
+            title: "Edit folder",
+            image: "pencil",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(props.onSettleFolder &&
+    folderThreads.length > 0 &&
+    (props.section === "active" || props.section === "pinned")
+      ? [
+          {
+            id: "folder:settle-all",
+            title: `Settle all (${folderThreads.length})`,
+            image: "checkmark.circle",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(props.onUnsettleFolder && folderThreads.length > 0 && props.section === "settled"
+      ? [
+          {
+            id: "folder:reopen-all",
+            title: `Reopen all (${folderThreads.length})`,
+            image: "arrow.uturn.backward",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(props.onUngroupFolder && folderThreads.length > 0
+      ? [
+          {
+            id: "folder:ungroup",
+            title: "Remove threads from folder",
+            image: "folder.badge.minus",
+          } satisfies MenuAction,
+        ]
+      : []),
+    ...(props.onDeleteFolder
+      ? [
+          {
+            id: "folder:delete",
+            title: "Delete folder",
+            image: "trash",
+            attributes: { destructive: true },
+          } satisfies MenuAction,
+        ]
+      : []),
+  ];
+
+  const handleFolderMenuAction = (eventId: string) => {
+    switch (eventId) {
+      case "folder:new-thread":
+        props.onNewThreadInFolder?.(props.folder, folderThreads);
+        return;
+      case "folder:new-subfolder":
+        props.onCreateSubfolder?.(props.folder.id);
+        return;
+      case "folder:edit":
+        props.onEditFolder?.(props.folder);
+        return;
+      case "folder:settle-all":
+        props.onSettleFolder?.(folderThreads);
+        return;
+      case "folder:reopen-all":
+        props.onUnsettleFolder?.(folderThreads);
+        return;
+      case "folder:ungroup":
+        props.onUngroupFolder?.(props.folder, folderThreads);
+        return;
+      case "folder:delete":
+        props.onDeleteFolder?.(props.folder);
+        return;
+    }
+  };
+
+  const mainButton = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${props.folder.name} folder, ${props.count} ${props.count === 1 ? "thread" : "threads"}`}
       accessibilityState={{ expanded: props.expanded }}
-      className={cn("min-h-[38px] flex-row items-center gap-2 py-2", sidebarPane ? "pr-3" : "pr-5")}
+      className="min-h-[38px] min-w-0 flex-1 flex-row items-center gap-2 py-2"
       style={({ pressed }) => ({
         paddingLeft: basePaddingLeft + indent,
+        paddingRight:
+          folderMenuActions.length > 0 || props.onNewThreadInFolder ? 4 : sidebarPane ? 12 : 20,
         opacity: pressed ? 0.65 : 1,
       })}
       onPress={() => props.onToggle(props.section, props.folder.id)}
@@ -349,9 +463,7 @@ export const ThreadListV2FolderRow = memo(function ThreadListV2FolderRow(props: 
       <SymbolView
         name="chevron.right"
         size={10}
-        tintColorClassName={
-          sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
-        }
+        tintColorClassName={mutedIconTint}
         type="monochrome"
         style={{ transform: [{ rotate: props.expanded ? "90deg" : "0deg" }] }}
       />
@@ -395,6 +507,64 @@ export const ThreadListV2FolderRow = memo(function ThreadListV2FolderRow(props: 
         {props.count}
       </Text>
     </Pressable>
+  );
+
+  return (
+    <View
+      className={cn(
+        "flex-row items-center",
+        folderMenuActions.length > 0 || props.onNewThreadInFolder
+          ? sidebarPane
+            ? "pr-2"
+            : "pr-3.5"
+          : undefined,
+      )}
+    >
+      {folderMenuActions.length > 0 ? (
+        <View className="min-w-0 flex-1">
+          <Menu
+            shouldOpenOnLongPress
+            actions={folderMenuActions}
+            onPressAction={({ nativeEvent }) => handleFolderMenuAction(nativeEvent.event)}
+          >
+            {mainButton}
+          </Menu>
+        </View>
+      ) : (
+        mainButton
+      )}
+      {props.onNewThreadInFolder ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`New thread in ${props.folder.name}`}
+          hitSlop={6}
+          className="size-7 items-center justify-center rounded-md active:opacity-60"
+          onPress={() => props.onNewThreadInFolder?.(props.folder, folderThreads)}
+        >
+          <SymbolView name="plus" size={13} tintColorClassName={mutedIconTint} type="monochrome" />
+        </Pressable>
+      ) : null}
+      {folderMenuActions.length > 0 ? (
+        <Menu
+          actions={folderMenuActions}
+          onPressAction={({ nativeEvent }) => handleFolderMenuAction(nativeEvent.event)}
+        >
+          <View
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={`Folder actions for ${props.folder.name}`}
+            className="size-7 items-center justify-center rounded-md"
+          >
+            <SymbolView
+              name="ellipsis"
+              size={13}
+              tintColorClassName={mutedIconTint}
+              type="monochrome"
+            />
+          </View>
+        </Menu>
+      ) : null}
+    </View>
   );
 });
 
