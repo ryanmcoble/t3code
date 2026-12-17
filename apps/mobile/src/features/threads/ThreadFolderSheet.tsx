@@ -85,29 +85,34 @@ function ThreadFolderSheetContent(props: Omit<ThreadFolderSheetProps, "open">) {
   };
 
   return (
-    <Sheet title={mode === "edit" ? "Edit folder" : "New folder"} onClose={onClose}>
+    <Sheet
+      title={mode === "edit" ? "Edit folder" : "New folder"}
+      detents={[0.66, 0.92]}
+      onClose={onClose}
+    >
       <ScrollView
         className="flex-1"
+        automaticallyAdjustKeyboardInsets
         contentInsetAdjustmentBehavior="automatic"
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 32 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 24 }}
       >
-        <View className="gap-5">
-          <View className="gap-2">
+        <View className="gap-3.5">
+          <View className="gap-1.5">
             <Text className="text-xs font-t3-medium text-foreground-secondary">Name</Text>
             <TextInput
-              autoFocus
               value={name}
               onChangeText={setName}
               placeholder="e.g. Client work, Infra, Ideas"
               accessibilityLabel="Folder name"
               returnKeyType="done"
               onSubmitEditing={handleSubmit}
-              className="rounded-xl border border-border bg-card px-3.5 py-2.5 text-base text-foreground"
+              className="rounded-xl border border-border bg-card px-3.5 py-2 text-base text-foreground"
             />
           </View>
 
-          <View className="gap-2">
+          <View className="gap-1.5">
             <Text className="text-xs font-t3-medium text-foreground-secondary">Parent folder</Text>
             <Menu
               actions={parentMenuActions}
@@ -119,7 +124,7 @@ function ThreadFolderSheetContent(props: Omit<ThreadFolderSheetProps, "open">) {
                 }
               }}
             >
-              <View className="flex-row items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2.5">
+              <View className="flex-row items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2">
                 <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
                   {selectedParentLabel}
                 </Text>
@@ -133,9 +138,9 @@ function ThreadFolderSheetContent(props: Omit<ThreadFolderSheetProps, "open">) {
             </Menu>
           </View>
 
-          <View className="gap-2">
+          <View className="gap-1.5">
             <Text className="text-xs font-t3-medium text-foreground-secondary">Color</Text>
-            <View className="flex-row flex-wrap items-center gap-2">
+            <View className="flex-row flex-wrap items-center gap-1.5">
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Default folder color"
@@ -179,7 +184,7 @@ function ThreadFolderSheetContent(props: Omit<ThreadFolderSheetProps, "open">) {
             </View>
           </View>
 
-          <View className="gap-2">
+          <View className="gap-1.5">
             <Text className="text-xs font-t3-medium text-foreground-secondary">
               Optional emoji icon
             </Text>
@@ -189,11 +194,11 @@ function ThreadFolderSheetContent(props: Omit<ThreadFolderSheetProps, "open">) {
               placeholder="e.g. 🚀 (overrides folder icon)"
               accessibilityLabel="Optional emoji icon"
               maxLength={8}
-              className="rounded-xl border border-border bg-card px-3.5 py-2.5 text-base text-foreground"
+              className="rounded-xl border border-border bg-card px-3.5 py-2 text-base text-foreground"
             />
           </View>
 
-          <View className="flex-row gap-3 pt-2">
+          <View className="flex-row gap-3 pt-1">
             <View className="flex-1">
               <Button label="Cancel" tone="secondary" fullWidth onPress={onClose} />
             </View>

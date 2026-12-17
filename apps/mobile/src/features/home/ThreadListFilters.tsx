@@ -1,6 +1,7 @@
 import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { Chip } from "../../components/ui/Chip";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ListFilterMenu } from "../workspace/ListFilterMenu";
 import type { HomeHeaderProps } from "./HomeHeader.types";
 
@@ -19,6 +20,7 @@ export function ThreadListFilters(
     readonly gutter: number;
   },
 ) {
+  const { themeAppearance } = useAppearancePreferences();
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
   );
@@ -32,6 +34,15 @@ export function ThreadListFilters(
       style={{ marginHorizontal: -props.gutter }}
       contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
     >
+      {props.onCreateFolder ? (
+        <Chip
+          label="New folder"
+          icon="folder.badge.plus"
+          glass
+          colorScheme={themeAppearance}
+          onPress={props.onCreateFolder}
+        />
+      ) : null}
       <ListFilterMenu
         label={selectedEnvironment?.label ?? "All environments"}
         accessibilityLabel="Filter threads by environment"
@@ -87,22 +98,6 @@ export function ThreadListFilters(
           }
         }}
       />
-      {props.onCreateFolder ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New folder"
-          className="h-8 flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-surface-muted px-3 active:opacity-65"
-          onPress={props.onCreateFolder}
-        >
-          <SymbolView
-            name="folder.badge.plus"
-            size={13}
-            tintColorClassName="accent-foreground-muted"
-            type="monochrome"
-          />
-          <Text className="text-xs font-t3-medium text-foreground">New folder</Text>
-        </Pressable>
-      ) : null}
       {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (
         <Pressable
           accessibilityRole="button"

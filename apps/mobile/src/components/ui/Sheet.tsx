@@ -22,7 +22,7 @@ export function Sheet(props: SheetProps) {
   return (
     <FormSheet
       isOpen={isOpen}
-      detents={formSheetDetents(0.5, 0.9)}
+      detents={formSheetDetents(...(props.detents ?? ([0.5, 0.9] as const)))}
       prefersGrabberVisible
       // The header holds the close button, so the Duo needs no rail inside this sheet.
       prefersHorizontalBars
