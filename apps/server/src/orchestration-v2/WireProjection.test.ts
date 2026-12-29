@@ -101,6 +101,35 @@ describe("orchestration V2 wire projection", () => {
     expect(item.output.data).toBe("private-image-data");
   });
 
+  it("previews saved Antigravity image reads using their local file path", () => {
+    const path = "/Users/ryan/.gemini/antigravity-cli/brain/session/qa/canyon-convoy-spawn.jpg";
+    const item = {
+      ...base,
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("antigravity"),
+        nativeId: "read-image",
+        strength: "strong",
+      },
+      toolName: "Read",
+      input: { Path: path, path },
+      output: "Showing binary file of type image/jpeg",
+    } satisfies OrchestrationV2TurnItem;
+
+    expect(decodeTurnItem(projectTurnItemForWire(item))).toMatchObject({
+      viewedImagePath: path,
+      outputOmitted: true,
+    });
+    expect(projectTurnItemForWire({ ...item, status: "failed" })).not.toHaveProperty(
+      "viewedImagePath",
+    );
+    expect(
+      projectTurnItemForWire({ ...item, output: "Showing binary file of type application/pdf" }),
+    ).not.toHaveProperty("viewedImagePath");
+    expect(
+      projectTurnItemForWire({ ...item, input: { path: "https://example.com/image.jpg" } }),
+    ).not.toHaveProperty("viewedImagePath");
+  });
+
   it("keeps transcript bodies out of shell rows", () => {
     const now = DateTime.makeUnsafe("2026-08-13T00:00:00.000Z");
     const threadId = ThreadId.make("thread-shell-budget");

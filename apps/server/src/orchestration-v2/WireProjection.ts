@@ -10,6 +10,7 @@ import type {
   OrchestrationV2ThreadStreamItem,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import {
   dedupeSubagentBodies,
   dedupeTurnItemBodies,
@@ -147,6 +148,34 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
+// Derive the preview on delivery so saved Antigravity reads can show their images too.
+function antigravityReadImagePath(
+  item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
+): string | undefined {
+  if (
+    item.nativeItemRef?.driver !== "antigravity" ||
+    item.toolName !== "Read" ||
+    item.status !== "completed" ||
+    typeof item.output !== "string" ||
+    !/^Showing binary file of type image\/[\w.+-]+$/.test(item.output.trim())
+  ) {
+    return undefined;
+  }
+  const input = item.input;
+  const path =
+    input !== null && typeof input === "object" && "path" in input && typeof input.path === "string"
+      ? input.path.trim()
+      : undefined;
+  return path &&
+    path.length <= 4096 &&
+    !/[\r\n]/.test(path) &&
+    (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path)) &&
+    !path.startsWith("//") &&
+    isWorkspaceImagePreviewPath(path)
+    ? path
+    : undefined;
+}
+
 export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "checkpoint":
@@ -184,8 +213,10 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
       const output = compactDynamicToolOutput(rawOutput);
+      const viewedImagePath = item.viewedImagePath ?? antigravityReadImagePath(item);
       return {
         ...projected,
+        ...(viewedImagePath === undefined ? {} : { viewedImagePath }),
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
         ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
