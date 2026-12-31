@@ -6,6 +6,7 @@ import {
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -69,9 +70,12 @@ const postJson = (path: string, body: unknown, headers?: Readonly<Record<string,
     body: encodeJson(body),
   });
 
-it.effect("sets the selected browser session cookies through the HTTP route", () =>
+it.live("sets browser cookies and renews direct pairings through the HTTP route", () =>
   Effect.gen(function* () {
     const crypto = yield* Crypto.Crypto;
+    const proofIssuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const pairingProofId = yield* crypto.randomUUIDv4();
+    const renewalProofId = yield* crypto.randomUUIDv4();
     const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
       get: () => Effect.succeedNone,
       set: () => Effect.void,
@@ -157,8 +161,8 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
             const payload = encode({
               htm: "POST",
               htu: tokenUrl,
-              iat: Math.floor(Date.now() / 1000),
-              jti: globalThis.crypto.randomUUID(),
+              iat: proofIssuedAt,
+              jti: type === AuthAccessTokenType ? renewalProofId : pairingProofId,
             });
             const signed = `${header}.${payload}`;
             const signature = await globalThis.crypto.subtle.sign(
