@@ -140,6 +140,70 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           );
           expect(pairingResponse.status).toBe(200);
           const pairing = (await pairingResponse.json()) as { credential: string };
+          const key = await globalThis.crypto.subtle.generateKey(
+            { name: "ECDSA", namedCurve: "P-256" },
+            true,
+            ["sign", "verify"],
+          );
+          const jwk = await globalThis.crypto.subtle.exportKey("jwk", key.publicKey);
+          const tokenUrl = "http://127.0.0.1/oauth/token";
+          const encode = (value: unknown) =>
+            Buffer.from(JSON.stringify(value)).toString("base64url");
+          const exchange = async (
+            credential: string,
+            type: typeof AuthEnvironmentBootstrapTokenType | typeof AuthAccessTokenType,
+          ) => {
+            const header = encode({ typ: "dpop+jwt", alg: "ES256", jwk });
+            const payload = encode({
+              htm: "POST",
+              htu: tokenUrl,
+              iat: Math.floor(Date.now() / 1000),
+              jti: globalThis.crypto.randomUUID(),
+            });
+            const signed = `${header}.${payload}`;
+            const signature = await globalThis.crypto.subtle.sign(
+              { name: "ECDSA", hash: "SHA-256" },
+              key.privateKey,
+              new TextEncoder().encode(signed),
+            );
+            return environmentA.handler(
+              new Request(tokenUrl, {
+                method: "POST",
+                headers: {
+                  Host: "127.0.0.1",
+                  DPoP: `${signed}.${Buffer.from(signature).toString("base64url")}`,
+                },
+                body: new URLSearchParams({
+                  grant_type: AuthTokenExchangeGrantType,
+                  subject_token: credential,
+                  subject_token_type: type,
+                  requested_token_type: AuthAccessTokenType,
+                }),
+              }),
+              requestContext,
+            );
+          };
+          const directPairing = await environmentA.handler(
+            postJson(
+              "/api/auth/pairing-token",
+              { scopes: ["orchestration:read"] },
+              { cookie: devCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(directPairing.status).toBe(200);
+          const directGrant = (await directPairing.json()) as { credential: string };
+          const paired = await exchange(directGrant.credential, AuthEnvironmentBootstrapTokenType);
+          expect(paired.status, paired.ok ? undefined : await paired.text()).toBe(200);
+          const access = (await paired.json()) as { access_token: string; token_type: string };
+          expect(access.token_type).toBe("DPoP");
+          const renewed = await exchange(access.access_token, AuthAccessTokenType);
+          expect(renewed.status, renewed.ok ? undefined : await renewed.text()).toBe(200);
+          expect(await renewed.json()).toMatchObject({
+            token_type: "DPoP",
+            scope: "orchestration:read",
+          });
+
           const restrictedResponse = await environmentA.handler(
             postJson("/api/auth/browser-session", { credential: pairing.credential }),
             requestContext,

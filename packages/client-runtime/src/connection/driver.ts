@@ -22,6 +22,7 @@ import {
   sendsTokenInClear,
   usableRoutes,
 } from "./routes.ts";
+import { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 
@@ -139,6 +140,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const remote = yield* RemoteEnvironmentAuthorization;
   const resolver = yield* ConnectionResolver.ConnectionResolver;
   const sessions = yield* RpcSession.RpcSessionFactory;
   const httpClient = yield* HttpClient.HttpClient;
@@ -196,6 +198,20 @@ export const make = Effect.gen(function* () {
         const session = yield* sessions.connect(prepared);
         yield* reportProgress({ stage: "synchronizing", prepared });
         yield* session.ready;
+        const authorization = prepared.httpAuthorization;
+        if (authorization?._tag === "Dpop" && authorization.directConnection) {
+          yield* remote
+            .renewDirectDpopBeforeExpiry({
+              expiresAtEpochMs: authorization.expiresAtEpochMs,
+              directConnection: authorization.directConnection,
+            })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not renew the connection's credential.", { error }),
+              ),
+              Effect.forkScoped,
+            );
+        }
         return { prepared, session } satisfies EnvironmentConnectionLease;
       }),
     );
