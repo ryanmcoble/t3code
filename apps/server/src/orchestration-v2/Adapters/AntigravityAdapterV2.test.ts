@@ -67,19 +67,22 @@ function permissionRequest(
 }
 
 describe("AntigravityAdapterV2 flavor", () => {
-  it("keeps a successful subagent launch running until the parent turn becomes idle", () => {
-    const batch = flavor.extractSubagentUpdate?.({
-      toolCallId: "trajectory:4",
-      title: "Running start_subagent",
-      kind: "other",
-      status: "completed",
-      data: { rawOutput: "Started two agents." },
-    });
-    assert.equal(batch?.status, "running");
-    assert.equal(batch?.prompt, "Started two agents.");
-    assert.isNull(batch?.result);
-    assert.isTrue(flavor.subagentsIdleOnTurnCompletion);
-  });
+  it.each(["Running start_subagent", "Run invoke_subagent"])(
+    "keeps a successful %s launch running until the parent turn becomes idle",
+    (title) => {
+      const batch = flavor.extractSubagentUpdate?.({
+        toolCallId: "trajectory:4",
+        title,
+        kind: "other",
+        status: "completed",
+        data: { rawOutput: "Started two agents." },
+      });
+      assert.equal(batch?.status, "running");
+      assert.equal(batch?.prompt, "Started two agents.");
+      assert.isNull(batch?.result);
+      assert.isTrue(flavor.subagentsIdleOnTurnCompletion);
+    },
+  );
 
   it("routes interaction_* permission requests to the question card", () => {
     const question = flavor.extractPermissionQuestion?.(
